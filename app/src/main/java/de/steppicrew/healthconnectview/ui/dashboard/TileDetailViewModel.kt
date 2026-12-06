@@ -795,7 +795,7 @@ class TileDetailViewModel(
                         also = Nutrient.metrics - first.metric,
                     ).map { bucket ->
                         Nutrient.entries.mapNotNull { nutrient ->
-                            bucket.result[nutrient.metric]?.let { nutrient to nutrient.of(it) }
+                            bucket.result[nutrient.metric]?.let { nutrient to nutrient.ofKilograms(it) }
                         }.toMap()
                     }.let(::nutrientTotals)
                 }.getOrDefault(emptyList())

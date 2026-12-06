@@ -73,7 +73,7 @@ class MaxPeaksActivity : ComponentActivity() {
         val today = LocalDate.now()
         val start = today.minusYears(1).withDayOfMonth(1).atStartOfDay()
         val monthly = bucketedTotals(HeartRateRecord.BPM_MAX, TimeRangeFilter.between(start, today.plusDays(1).atStartOfDay()), Period.ofMonths(1))
-            .mapNotNull { group -> group.result[HeartRateRecord.BPM_MAX]?.let { group.startTime to it } }
+            .mapNotNull { group -> group.result[HeartRateRecord.BPM_MAX]?.toLong()?.let { group.startTime to it } }
             .sortedByDescending { it.second }
         val out = mutableListOf(
             "Monthly maxima, highest first: " + monthly.joinToString { (month, bpm) -> "${month.format(MONTH)} $bpm" },
@@ -118,7 +118,7 @@ class MaxPeaksActivity : ComponentActivity() {
     /** The day in [month] whose maximum is [bpm]. */
     private suspend fun HealthRepository.dayOfPeak(month: LocalDateTime, bpm: Long): LocalDate? =
         bucketedTotals(HeartRateRecord.BPM_MAX, TimeRangeFilter.between(month, month.plusMonths(1)), Period.ofDays(1))
-            .firstOrNull { it.result[HeartRateRecord.BPM_MAX] == bpm }
+            .firstOrNull { it.result[HeartRateRecord.BPM_MAX]?.toLong() == bpm }
             ?.startTime?.toLocalDate()
 
     private companion object {

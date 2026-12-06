@@ -163,7 +163,7 @@ class Exporter(private val context: Context, private val repository: HealthRepos
             TimeRangeFilter.between(from.atStartOfDay(), until.atStartOfDay()),
             Period.ofDays(1),
             origins,
-        ).associate { it.startTime.toLocalDate() to it.result[metric]?.let { numericAggregate(it, metric) } }
+        ).associate { it.startTime.toLocalDate() to it.result[metric] }
 
         val writer = out.bufferedWriter(Charsets.UTF_8)
         writer.write(BOM)
@@ -233,7 +233,7 @@ class Exporter(private val context: Context, private val repository: HealthRepos
             Period.ofDays(1),
             origins,
         ).mapNotNull { bucket ->
-            bucket.result[metric]?.let { numericAggregate(it, metric) }?.let { bucket.startTime.toLocalDate() to spec.display(it) }
+            bucket.result[metric]?.let { bucket.startTime.toLocalDate() to spec.display(it) }
         }.toMap()
         return dailyReport(first, last, values, spec.isAveraged)
     }

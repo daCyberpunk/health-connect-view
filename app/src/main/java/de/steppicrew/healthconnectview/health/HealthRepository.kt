@@ -47,6 +47,10 @@ class HealthRepository private constructor(
 
     private val client: HealthConnectClient by lazy { HealthConnectClient.getOrCreate(context) }
 
+    init {
+        if (HcTrace.ACTIVE) HcTrace.init(context)
+    }
+
     /**
      * This repository with each request read once and its answer shared with everyone who
      * asks the same thing through it: one per load, so the next load reads afresh.
@@ -58,16 +62,32 @@ class HealthRepository private constructor(
      * Every request to Health Connect, so that one place sees each of them: a refusal for
      * the app's quota is noted in [RateLimit] for the screens to explain, and passed on.
      */
-    private suspend fun <R> call(kind: String = "other", request: suspend HealthConnectClient.() -> R): R {
-        if (RateLimit.isCoolingDown()) throw RateLimitCooldownException()
+    private suspend fun <R> call(
+        kind: String = "other",
+        method: String = kind,
+        params: () -> Map<String, Any?> = { emptyMap() },
+        result: (R) -> Map<String, Any?> = { emptyMap() },
+        request: suspend HealthConnectClient.() -> R,
+    ): R {
+        val ctx = currentCoroutineContext()
+        if (RateLimit.isCoolingDown()) {
+            if (HcTrace.ACTIVE) HcTrace.noteCache(ctx, "RateLimitCooldown", true, kind, "short-circuited")
+            throw RateLimitCooldownException()
+        }
+        val uid = if (HcTrace.ACTIVE) HcTrace.begin(ctx, kind, method, params()) else ""
+        val startNanos = if (HcTrace.ACTIVE) System.nanoTime() else 0L
         return try {
             sharedReads?.noteCall()
             callsSent.incrementAndGet()
-            CallTally.note(currentCoroutineContext(), kind)
-            client.request()
+            CallTally.note(ctx, kind)
+            client.request().also { res ->
+                if (HcTrace.ACTIVE) HcTrace.endSuccess(uid, startNanos, result(res))
+            }
         } catch (e: CancellationException) {
+            if (HcTrace.ACTIVE) HcTrace.endError(uid, startNanos, e)
             throw e
         } catch (e: Exception) {
+            if (HcTrace.ACTIVE) HcTrace.endError(uid, startNanos, e)
             if (e !is RateLimitCooldownException && e.isRateLimited()) RateLimit.noteRefused()
             throw e
         }
@@ -94,12 +114,31 @@ class HealthRepository private constructor(
         // asked eleven times (01.12.2026), each a call against the quota. Far too short for a
         // change in the system settings to be missed.
         val recent = lastGranted
-        if (recent != null && System.currentTimeMillis() - lastGrantedAt < PERMISSION_SHARE_MS) return recent
+        val ageMs = System.currentTimeMillis() - lastGrantedAt
+        if (recent != null && ageMs < PERMISSION_SHARE_MS) {
+            if (HcTrace.ACTIVE) {
+                HcTrace.noteCache(
+                    currentCoroutineContext(),
+                    "PermissionCache",
+                    true,
+                    "grantedPermissions",
+                    "count=${recent.size} ageMs=$ageMs",
+                )
+            }
+            return recent
+        }
         var failure: Exception? = null
         for (attempt in 0 until PERMISSION_TRIES) {
             if (attempt > 0) delay(PERMISSION_RETRY_MS shl (attempt - 1))
             try {
-                return withContext(Dispatchers.IO) { call("grantedPermissions") { permissionController.getGrantedPermissions() } }
+                return withContext(Dispatchers.IO) {
+                    call(
+                        kind = "grantedPermissions",
+                        method = "getGrantedPermissions",
+                        params = { mapOf("attempt" to attempt) },
+                        result = { granted -> mapOf("count" to granted.size, "permissions" to granted.sorted()) },
+                    ) { permissionController.getGrantedPermissions() }
+                }
                     .also { granted ->
                         // Days kept under other permissions may hold what is no longer readable.
                         if (lastGranted != null && granted != lastGranted) PastDays.clear()
@@ -145,18 +184,26 @@ class HealthRepository private constructor(
         val collected = mutableListOf<T>()
         var pageToken: String? = null
         do {
-            val response = call("readNewest ${type.simpleName}") { readRecords(
-                ReadRecordsRequest(
-                    recordType = type,
-                    timeRangeFilter = range,
-                    dataOriginFilter = origins,
-                    ascendingOrder = false,
-                    // No more than the cap still needs: pages are a thousand, and a list
-                    // capped at 500 came back with 626 or a full 1,000.
-                    pageSize = minOf(PAGE_SIZE, maxRecords - collected.size),
-                    pageToken = pageToken,
-                ),
-            ) }
+            val pageSize = minOf(PAGE_SIZE, maxRecords - collected.size)
+            val response = call(
+                kind = "readNewest ${type.simpleName}",
+                method = "readRecords",
+                params = { HcTrace.readRecordsParams(type, range, origins, false, pageSize, pageToken) },
+                result = { HcTrace.readRecordsResult(it.records, it.pageToken) },
+            ) {
+                readRecords(
+                    ReadRecordsRequest(
+                        recordType = type,
+                        timeRangeFilter = range,
+                        dataOriginFilter = origins,
+                        ascendingOrder = false,
+                        // No more than the cap still needs: pages are a thousand, and a list
+                        // capped at 500 came back with 626 or a full 1,000.
+                        pageSize = pageSize,
+                        pageToken = pageToken,
+                    ),
+                )
+            }
             collected += response.records
             pageToken = response.pageToken
         } while (pageToken != null && collected.size < maxRecords)
@@ -209,16 +256,23 @@ class HealthRepository private constructor(
         var stride = 1
         var pageToken: String? = null
         do {
-            val response = call("readThinned ${type.simpleName}") { readRecords(
-                ReadRecordsRequest(
-                    recordType = type,
-                    timeRangeFilter = range,
-                    dataOriginFilter = origins,
-                    ascendingOrder = true,
-                    pageSize = PAGE_SIZE,
-                    pageToken = pageToken,
-                ),
-            ) }
+            val response = call(
+                kind = "readThinned ${type.simpleName}",
+                method = "readRecords",
+                params = { HcTrace.readRecordsParams(type, range, origins, true, PAGE_SIZE, pageToken) },
+                result = { HcTrace.readRecordsResult(it.records, it.pageToken) },
+            ) {
+                readRecords(
+                    ReadRecordsRequest(
+                        recordType = type,
+                        timeRangeFilter = range,
+                        dataOriginFilter = origins,
+                        ascendingOrder = true,
+                        pageSize = PAGE_SIZE,
+                        pageToken = pageToken,
+                    ),
+                )
+            }
             response.records.forEach { record ->
                 if (seen % stride == 0) kept.addLast(record)
                 seen++
@@ -252,16 +306,23 @@ class HealthRepository private constructor(
     ) = withContext(Dispatchers.IO) {
         var pageToken: String? = null
         do {
-            val response = call("forEachPage ${type.simpleName}") { readRecords(
-                ReadRecordsRequest(
-                    recordType = type,
-                    timeRangeFilter = range,
-                    dataOriginFilter = origins,
-                    ascendingOrder = true,
-                    pageSize = PAGE_SIZE,
-                    pageToken = pageToken,
-                ),
-            ) }
+            val response = call(
+                kind = "forEachPage ${type.simpleName}",
+                method = "readRecords",
+                params = { HcTrace.readRecordsParams(type, range, origins, true, PAGE_SIZE, pageToken) },
+                result = { HcTrace.readRecordsResult(it.records, it.pageToken) },
+            ) {
+                readRecords(
+                    ReadRecordsRequest(
+                        recordType = type,
+                        timeRangeFilter = range,
+                        dataOriginFilter = origins,
+                        ascendingOrder = true,
+                        pageSize = PAGE_SIZE,
+                        pageToken = pageToken,
+                    ),
+                )
+            }
             onPage(response.records)
             progress?.afterPage(range, response.records)
             pageToken = response.pageToken
@@ -277,7 +338,12 @@ class HealthRepository private constructor(
         ascending: Boolean = false,
         pageSize: Int = PAGE_SIZE,
     ): RecordPage<T> = withContext(Dispatchers.IO) {
-        val response = call("readPage ${type.simpleName}") {
+        val response = call(
+            kind = "readPage ${type.simpleName}",
+            method = "readRecords",
+            params = { HcTrace.readRecordsParams(type, range, origins, ascending, pageSize, null) },
+            result = { HcTrace.readRecordsResult(it.records, it.pageToken) },
+        ) {
             readRecords(
                 ReadRecordsRequest(
                     recordType = type,
@@ -322,9 +388,14 @@ class HealthRepository private constructor(
         aggregateRange: TimeRangeFilter?,
         metric: AggregateMetric<*>?,
     ): Boolean = withContext(Dispatchers.IO) {
-        val hasRecords = call("probe") { readRecords(
-            ReadRecordsRequest(recordType = type, timeRangeFilter = range, pageSize = 1),
-        ) }.records.isNotEmpty()
+        val hasRecords = call(
+            kind = "probe",
+            method = "readRecords",
+            params = { HcTrace.readRecordsParams(type, range, emptySet(), false, 1, null) },
+            result = { HcTrace.readRecordsResult(it.records, it.pageToken) },
+        ) {
+            readRecords(ReadRecordsRequest(recordType = type, timeRangeFilter = range, pageSize = 1))
+        }.records.isNotEmpty()
 
         if (hasRecords || metric == null || aggregateRange == null) {
             hasRecords
@@ -332,7 +403,15 @@ class HealthRepository private constructor(
             // A type Health Connect cannot aggregate here throws, and has nothing to show. A
             // refusal for the quota is no such answer: read as "false", it labelled the type
             // "No data recorded" for someone whose data was there (01.12.2026).
-            catching { call("probe") { aggregate(AggregateRequest(setOf(metric), aggregateRange)) } }
+            val metrics = setOf(metric)
+            catching {
+                call(
+                    kind = "probe",
+                    method = "aggregate",
+                    params = { HcTrace.aggregateParams(metrics, aggregateRange, emptySet()) },
+                    result = { HcTrace.aggregateResult(metrics, it) },
+                ) { aggregate(AggregateRequest(metrics, aggregateRange)) }
+            }
                 .onFailure { if (it.isRateLimited()) throw it }
                 .map { it.contains(metric) }
                 .getOrDefault(false)
@@ -375,7 +454,12 @@ class HealthRepository private constructor(
         range: TimeRangeFilter,
         origins: Set<DataOrigin>,
     ): Map<AggregateMetric<*>, Double> = withContext(Dispatchers.IO) {
-        val result = call("aggregate") { aggregate(AggregateRequest(metrics, range, origins)) }
+        val result = call(
+            kind = "aggregate",
+            method = "aggregate",
+            params = { HcTrace.aggregateParams(metrics, range, origins) },
+            result = { HcTrace.aggregateResult(metrics, it) },
+        ) { aggregate(AggregateRequest(metrics, range, origins)) }
         metrics.mapNotNull { metric ->
             result[metric]?.let { numericAggregate(it, metric) }?.let { metric to it }
         }.toMap()
@@ -529,17 +613,28 @@ class HealthRepository private constructor(
         val pieceDays = if (ReadPolicy.fewerReads) FEWER_READS_PIECE_DAYS else DEFAULT_PIECE_DAYS
         val pieces = if (start != null && end != null) aggregationPieces(start, end, bucket, pieceDays) else null
         return if (pieces == null) {
-            call("periods $bucket whole") { aggregateGroupByPeriod(AggregateGroupByPeriodRequest(metrics, range, bucket, origins)) }
+            call(
+                kind = "periods $bucket whole",
+                method = "aggregateGroupByPeriod",
+                params = { HcTrace.periodParams(metrics, range, bucket, origins) },
+                result = { HcTrace.periodResult(metrics, it) },
+            ) { aggregateGroupByPeriod(AggregateGroupByPeriodRequest(metrics, range, bucket, origins)) }
                 .also { onFraction?.invoke(1f) }
         } else {
             // One after another: Health Connect answers them one at a time anyway, and
             // between two pieces another tile's call gets its turn.
             pieces.flatMapIndexed { index, piece ->
-                call("periods $bucket piece") {
+                val pieceRange = TimeRangeFilter.between(piece.from, piece.to)
+                call(
+                    kind = "periods $bucket piece",
+                    method = "aggregateGroupByPeriod",
+                    params = { HcTrace.periodParams(metrics, pieceRange, bucket, origins) },
+                    result = { HcTrace.periodResult(metrics, it) },
+                ) {
                     aggregateGroupByPeriod(
                         AggregateGroupByPeriodRequest(
                             metrics = metrics,
-                            timeRangeFilter = TimeRangeFilter.between(piece.from, piece.to),
+                            timeRangeFilter = pieceRange,
                             timeRangeSlicer = bucket,
                             dataOriginFilter = origins,
                         ),
@@ -567,14 +662,21 @@ class HealthRepository private constructor(
         origins: Set<DataOrigin> = emptySet(),
     ): List<AggregationResultGroupedByDuration> = ask({ durations }, listOf("durations", metric, range, bucket, origins)) {
         withContext(Dispatchers.IO) {
-            call("intradayTotals") { aggregateGroupByDuration(
-                AggregateGroupByDurationRequest(
-                    metrics = setOf(metric),
-                    timeRangeFilter = range,
-                    timeRangeSlicer = bucket,
-                    dataOriginFilter = origins,
-                ),
-            ) }
+            call(
+                kind = "intradayTotals",
+                method = "aggregateGroupByDuration",
+                params = { HcTrace.durationParams(setOf(metric), range, bucket, origins) },
+                result = { HcTrace.durationResult(setOf(metric), it) },
+            ) {
+                aggregateGroupByDuration(
+                    AggregateGroupByDurationRequest(
+                        metrics = setOf(metric),
+                        timeRangeFilter = range,
+                        timeRangeSlicer = bucket,
+                        dataOriginFilter = origins,
+                    ),
+                )
+            }
         }
     }
 
@@ -584,7 +686,12 @@ class HealthRepository private constructor(
      * without it -- then the system's per-session dialog can grant this one.
      */
     suspend fun routeOf(recordId: String): ExerciseRouteResult = withContext(Dispatchers.IO) {
-        call("routeOf") { readRecord(ExerciseSessionRecord::class, recordId) }.record.exerciseRouteResult
+        call(
+            kind = "routeOf",
+            method = "readRecord",
+            params = { mapOf("recordType" to "ExerciseSessionRecord", "recordId" to recordId) },
+            result = { HcTrace.recordResult(it.record) },
+        ) { readRecord(ExerciseSessionRecord::class, recordId) }.record.exerciseRouteResult
     }
 
     /** The oldest record in [range], or null: one ascending page of one. */
@@ -603,20 +710,32 @@ class HealthRepository private constructor(
         range: TimeRangeFilter,
         origins: Set<DataOrigin>,
     ): T? = withContext(Dispatchers.IO) {
-        call("readOldest ${type.simpleName}") { readRecords(
-            ReadRecordsRequest(
-                recordType = type,
-                timeRangeFilter = range,
-                dataOriginFilter = origins,
-                ascendingOrder = true,
-                pageSize = 1,
-            ),
-        ) }.records.firstOrNull()
+        call(
+            kind = "readOldest ${type.simpleName}",
+            method = "readRecords",
+            params = { HcTrace.readRecordsParams(type, range, origins, true, 1, null) },
+            result = { HcTrace.readRecordsResult(it.records, it.pageToken) },
+        ) {
+            readRecords(
+                ReadRecordsRequest(
+                    recordType = type,
+                    timeRangeFilter = range,
+                    dataOriginFilter = origins,
+                    ascendingOrder = true,
+                    pageSize = 1,
+                ),
+            )
+        }.records.firstOrNull()
     }
 
     /** One record by its id; throws where it is gone or not readable. */
     suspend fun <T : Record> readOne(type: KClass<T>, id: String): T = withContext(Dispatchers.IO) {
-        call("readOne") { readRecord(type, id) }.record
+        call(
+            kind = "readOne",
+            method = "readRecord",
+            params = { mapOf("recordType" to type.simpleName, "recordId" to id) },
+            result = { HcTrace.recordResult(it.record) },
+        ) { readRecord(type, id) }.record
     }
 
     /**
@@ -624,7 +743,12 @@ class HealthRepository private constructor(
      * One call. Kept in memory by its caller only: nothing about a change outlives the process.
      */
     suspend fun changesToken(types: Set<KClass<out Record>>): String = withContext(Dispatchers.IO) {
-        call("changesToken") { getChangesToken(ChangesTokenRequest(types)) }
+        call(
+            kind = "changesToken",
+            method = "getChangesToken",
+            params = { mapOf("recordTypes" to types.mapNotNull { it.simpleName }.sorted()) },
+            result = { mapOf("token" to it) },
+        ) { getChangesToken(ChangesTokenRequest(types)) }
     }
 
     /**
@@ -639,7 +763,12 @@ class HealthRepository private constructor(
         var pages = 0
         var more: Boolean
         do {
-            val response = call("changes") { getChanges(next) }
+            val response = call(
+                kind = "changes",
+                method = "getChanges",
+                params = { mapOf("token" to next) },
+                result = { HcTrace.changesResult(it.changesTokenExpired, it.hasMore, it.nextChangesToken, it.changes) },
+            ) { getChanges(next) }
             if (response.changesTokenExpired) return@withContext Changes(null, null)
             for (change in response.changes) {
                 when (change) {
@@ -663,7 +792,13 @@ class HealthRepository private constructor(
         range: TimeRangeFilter,
     ): Set<String> = ask({ apps }, listOf("apps", metric, range)) {
         withContext(Dispatchers.IO) {
-            call("contributingApps") { aggregate(AggregateRequest(setOf(metric), range)) }
+            val metrics = setOf(metric)
+            call(
+                kind = "contributingApps",
+                method = "aggregate",
+                params = { HcTrace.aggregateParams(metrics, range, emptySet()) },
+                result = { HcTrace.aggregateResult(metrics, it) },
+            ) { aggregate(AggregateRequest(metrics, range)) }
                 .dataOrigins
                 .map { it.packageName }
                 .toSet()

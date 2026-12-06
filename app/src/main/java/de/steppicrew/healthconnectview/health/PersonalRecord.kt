@@ -74,7 +74,7 @@ suspend fun HealthRepository.personalRecord(
                 Period.ofDays(1),
                 origins,
             ).mapNotNull { bucket ->
-                val value = bucket.result[metric]?.let { numericAggregate(it, metric) } ?: return@mapNotNull null
+                val value = bucket.result[metric] ?: return@mapNotNull null
                 bucket.startTime.toLocalDate() to value
             }.toMap()
             bestDay(daily, lowest = kind == RecordKind.LOWEST)

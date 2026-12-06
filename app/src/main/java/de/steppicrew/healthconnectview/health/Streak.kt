@@ -114,7 +114,7 @@ fun HealthRepository.dailyTotalsOf(metric: AggregateMetric<*>, origins: Set<Data
             Period.ofDays(1),
             origins,
         ).associate { bucket ->
-            bucket.startTime.toLocalDate() to bucket.result[metric]?.let { numericAggregate(it, metric) }
+            bucket.startTime.toLocalDate() to bucket.result[metric]
         }
         byDay::get
     }

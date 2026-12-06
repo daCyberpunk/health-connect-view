@@ -74,6 +74,7 @@ class SharedReads {
                 val earlier = answers.putIfAbsent(key, mine)
                 if (earlier == null) {
                     issuedCount.incrementAndGet()
+                    if (HcTrace.ACTIVE) HcTrace.noteCache(currentCoroutineContext(), "SharedReads", false, key.toString())
                     return try {
                         read().also { mine.complete(it) }
                     } catch (e: Throwable) {
@@ -83,7 +84,10 @@ class SharedReads {
                     }
                 }
                 try {
-                    return earlier.await().also { sharedCount.incrementAndGet() }
+                    return earlier.await().also {
+                        sharedCount.incrementAndGet()
+                        if (HcTrace.ACTIVE) HcTrace.noteCache(currentCoroutineContext(), "SharedReads", true, key.toString())
+                    }
                 } catch (e: CancellationException) {
                     // The reader was cancelled, not this asker: unless this one is cancelled
                     // too, read it here instead.
