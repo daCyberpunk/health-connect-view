@@ -1,9 +1,12 @@
 package de.steppicrew.healthconnectview.health
 
+import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.metadata.DataOrigin
 import de.steppicrew.healthconnectview.registry.RecordTypeSpec
 import java.time.Instant
 import java.time.LocalDate
+
+private const val OPEN_TALLY_START_PROBE = 20
 
 /** One record reduced to who wrote it, when it claims to end, and what it adds. */
 data class TallyRecord(val origin: String, val end: Instant, val value: Double)
@@ -28,6 +31,25 @@ fun openTally(records: List<TallyRecord>, now: Instant): Double? {
     return records.groupBy { it.origin }.values.maxOf { group -> group.sumOf { it.value } }
 }
 
+internal suspend fun resolveOpenTally(
+    now: Instant,
+    readNewestPage: suspend () -> Pair<List<TallyRecord>, Boolean>,
+    readStartProbe: suspend () -> List<TallyRecord>,
+    readWriterAll: suspend (origin: String) -> List<TallyRecord>,
+): Double? {
+    val (newest, hasMore) = readNewestPage()
+    if (!hasMore) return openTally(newest, now)
+    val startProbe = readStartProbe()
+    val openWriters = (newest + startProbe)
+        .filter { it.end.isAfter(now) }
+        .map { it.origin }
+        .toSet()
+    if (openWriters.isEmpty()) return null
+    return openWriters.maxOfOrNull { writer ->
+        readWriterAll(writer).sumOf { it.value }
+    }
+}
+
 /** [openTally] for [spec] today. Null for averaged types, where a floor means nothing. */
 suspend fun HealthRepository.openTally(
     spec: RecordTypeSpec<*>,
@@ -36,17 +58,32 @@ suspend fun HealthRepository.openTally(
     now: Instant = Instant.now(),
 ): Double? {
     if (spec.aggregate == null || spec.isAveraged || spec.endTime == null) return null
-    val records = mutableListOf<TallyRecord>()
-    forEachPage(spec.type, dayInstants(today), origins) { page ->
-        page.forEach { record ->
-            records += TallyRecord(
-                origin = spec.originOf(record),
-                end = spec.endTimeOf(record) ?: spec.timeOf(record),
-                value = spec.pointsOf(record).sumOf { it.value },
-            )
-        }
+    val range = dayInstants(today)
+    fun toTally(record: Record) = TallyRecord(
+        origin = spec.originOf(record),
+        end = spec.endTimeOf(record) ?: spec.timeOf(record),
+        value = spec.pointsOf(record).sumOf { it.value },
+    )
+    return sharedOpenTally(listOf("openTally", spec.type, today, origins)) {
+        resolveOpenTally(
+            now = now,
+            readNewestPage = {
+                val page = readPage(spec.type, range, origins, ascending = false, pageSize = HealthRepository.PAGE_SIZE)
+                page.records.map(::toTally) to page.hasMore
+            },
+            readStartProbe = {
+                readPage(spec.type, range, origins, ascending = true, pageSize = OPEN_TALLY_START_PROBE)
+                    .records.map(::toTally)
+            },
+            readWriterAll = { writer ->
+                buildList {
+                    forEachPage(spec.type, range, setOf(DataOrigin(writer))) { page ->
+                        page.forEach { add(toTally(it)) }
+                    }
+                }
+            },
+        )
     }
-    return openTally(records, now)
 }
 
 /** The larger of the platform's total and [floor], keeping the platform's when there is none. */

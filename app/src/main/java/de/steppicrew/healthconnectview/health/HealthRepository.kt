@@ -58,16 +58,19 @@ class HealthRepository private constructor(
      * Every request to Health Connect, so that one place sees each of them: a refusal for
      * the app's quota is noted in [RateLimit] for the screens to explain, and passed on.
      */
-    private suspend fun <R> call(kind: String = "other", request: suspend HealthConnectClient.() -> R): R = try {
-        sharedReads?.noteCall()
-        callsSent.incrementAndGet()
-        CallTally.note(currentCoroutineContext(), kind)
-        client.request()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        if (e.isRateLimited()) RateLimit.noteRefused()
-        throw e
+    private suspend fun <R> call(kind: String = "other", request: suspend HealthConnectClient.() -> R): R {
+        if (RateLimit.isCoolingDown()) throw RateLimitCooldownException()
+        return try {
+            sharedReads?.noteCall()
+            callsSent.incrementAndGet()
+            CallTally.note(currentCoroutineContext(), kind)
+            client.request()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e !is RateLimitCooldownException && e.isRateLimited()) RateLimit.noteRefused()
+            throw e
+        }
     }
 
     /** [read] through [sharedReads] where there is one; [V] is what [key]'s request returns. */
@@ -107,6 +110,7 @@ class HealthRepository private constructor(
                 throw e
             } catch (e: Exception) {
                 failure = e
+                if (e.isRateLimited()) break
             }
         }
         return lastGranted ?: throw checkNotNull(failure)
@@ -264,6 +268,38 @@ class HealthRepository private constructor(
         } while (pageToken != null)
     }
 
+    internal class RecordPage<T : Record>(val records: List<T>, val hasMore: Boolean)
+
+    internal suspend fun <T : Record> readPage(
+        type: KClass<T>,
+        range: TimeRangeFilter,
+        origins: Set<DataOrigin> = emptySet(),
+        ascending: Boolean = false,
+        pageSize: Int = PAGE_SIZE,
+    ): RecordPage<T> = withContext(Dispatchers.IO) {
+        val response = call("readPage ${type.simpleName}") {
+            readRecords(
+                ReadRecordsRequest(
+                    recordType = type,
+                    timeRangeFilter = range,
+                    dataOriginFilter = origins,
+                    ascendingOrder = ascending,
+                    pageSize = pageSize,
+                ),
+            )
+        }
+        RecordPage(response.records, response.pageToken != null)
+    }
+
+    internal suspend fun sharedOpenTally(key: Any, read: suspend () -> Double?): Double? =
+        ask({ openTallies }, key, read)
+
+    internal suspend fun sharedDayZone(key: Any, read: suspend () -> ZoneId?): ZoneId? =
+        ask({ dayZones }, key, read)
+
+    internal suspend fun sharedHrvWindow(key: Any, read: suspend () -> HrvWindow): HrvWindow =
+        ask({ hrvWindows }, key, read)
+
     /**
      * True if this type has anything to show — a cheap catalog probe.
      *
@@ -346,6 +382,100 @@ class HealthRepository private constructor(
     }
 
     /**
+     * Reads [metrics] for [range] in one `aggregate()` call where possible and seeds [sharedReads]
+     * per single-metric [total] key so later [total] callers share them without another IPC call.
+     */
+    suspend fun prefetchTotals(
+        metrics: Set<AggregateMetric<*>>,
+        range: TimeRangeFilter,
+        origins: Set<DataOrigin> = emptySet(),
+    ): Map<AggregateMetric<*>, Double> {
+        if (metrics.isEmpty()) return emptyMap()
+        val result = batchFetch(
+            keys = metrics,
+            fetchBatch = { batch -> aggregate(batch, range, origins) },
+            fetchSingle = { metric -> aggregate(setOf(metric), range, origins)[metric] },
+        )
+        sharedReads?.let { shared ->
+            for (metric in metrics) {
+                shared.totals.put(
+                    listOf("totals", setOf(metric), range, origins),
+                    result[metric]?.let { mapOf(metric to it) } ?: emptyMap(),
+                )
+            }
+        }
+        return result
+    }
+
+    /**
+     * Daily deduplicated totals for [metric] from [start] (inclusive) to [end] (exclusive),
+     * skipping days with no value. Stored per metric in [SharedReads.dailyValues] rather than
+     * [SharedReads.periods] so multi-metric batch prefetches never mix `dataOrigins` across
+     * metrics on charts.
+     */
+    suspend fun dailyMetricValues(
+        metric: AggregateMetric<*>,
+        start: LocalDate,
+        end: LocalDate,
+        origins: Set<DataOrigin> = emptySet(),
+    ): Map<LocalDate, Double> = ask({ dailyValues }, listOf("dailyValues", metric, start, end, origins)) {
+        bucketedTotals(
+            metric,
+            TimeRangeFilter.between(start.atStartOfDay(), end.atStartOfDay()),
+            Period.ofDays(1),
+            origins,
+        ).mapNotNull { bucket ->
+            bucket.result[metric]?.let { numericAggregate(it, metric) }?.let { bucket.startTime.toLocalDate() to it }
+        }.toMap()
+    }
+
+    /**
+     * Reads daily buckets for every metric in [metrics] over `[start, end)` in a single
+     * `aggregateGroupByPeriod()` call where possible and seeds [SharedReads.dailyValues] per
+     * metric.
+     */
+    suspend fun prefetchDailyMetrics(
+        metrics: Set<AggregateMetric<*>>,
+        start: LocalDate,
+        end: LocalDate,
+        origins: Set<DataOrigin> = emptySet(),
+    ): Map<AggregateMetric<*>, Map<LocalDate, Double>> {
+        if (metrics.isEmpty()) return emptyMap()
+        val startTime = start.atStartOfDay()
+        val endTime = end.atStartOfDay()
+        val range = TimeRangeFilter.between(startTime, endTime)
+        val result = batchFetch(
+            keys = metrics,
+            fetchBatch = { batch ->
+                val buckets = withContext(Dispatchers.IO) {
+                    if (ReadPolicy.keepPastDays && PastDays.fits(startTime, endTime)) {
+                        PastDays.daily(batch, origins, startTime, endTime, LocalDate.now()) { from, to ->
+                            periods(batch, TimeRangeFilter.between(from, to), Period.ofDays(1), origins)
+                        }
+                    } else {
+                        periods(batch, range, Period.ofDays(1), origins)
+                    }
+                }
+                batch.associateWith { metric ->
+                    buckets.mapNotNull { bucket ->
+                        bucket.result[metric]?.let { numericAggregate(it, metric) }?.let { bucket.startTime.toLocalDate() to it }
+                    }.toMap()
+                }
+            },
+            fetchSingle = { metric -> dailyMetricValues(metric, start, end, origins) },
+        )
+        sharedReads?.let { shared ->
+            for (metric in metrics) {
+                shared.dailyValues.put(
+                    listOf("dailyValues", metric, start, end, origins),
+                    result[metric].orEmpty(),
+                )
+            }
+        }
+        return result
+    }
+
+    /**
      * Deduplicated buckets of an arbitrary width, for a span chart.
      *
      * [dailyTotals] is the day-width special case. A year of daily buckets would be 365
@@ -363,19 +493,27 @@ class HealthRepository private constructor(
          * times the IPC to produce numbers that must line up bucket for bucket anyway.
          */
         also: Set<AggregateMetric<*>> = emptySet(),
-    ): List<AggregationResultGroupedByPeriod> = ask({ periods }, listOf("periods", setOf(metric) + also, range, bucket, origins)) {
-        withContext(Dispatchers.IO) {
-            val metrics = setOf(metric) + also
-            val start = range.localStartTime
-            val end = range.localEndTime
-            if (start != null && end != null && bucket == Period.ofDays(1) && ReadPolicy.keepPastDays && PastDays.fits(start, end)) {
-                PastDays.daily(metrics, origins, start, end, LocalDate.now()) { from, to ->
-                    periods(metrics, TimeRangeFilter.between(from, to), bucket, origins)
+        onFraction: ((Float) -> Unit)? = null,
+    ): List<AggregationResultGroupedByPeriod> {
+        var loadedDirectly = false
+        val result = ask({ periods }, listOf("periods", setOf(metric) + also, range, bucket, origins)) {
+            withContext(Dispatchers.IO) {
+                val metrics = setOf(metric) + also
+                val start = range.localStartTime
+                val end = range.localEndTime
+                if (start != null && end != null && bucket == Period.ofDays(1) && ReadPolicy.keepPastDays && PastDays.fits(start, end)) {
+                    PastDays.daily(metrics, origins, start, end, LocalDate.now()) { from, to ->
+                        loadedDirectly = true
+                        periods(metrics, TimeRangeFilter.between(from, to), bucket, origins, onFraction)
+                    }
+                } else {
+                    loadedDirectly = true
+                    periods(metrics, range, bucket, origins, onFraction)
                 }
-            } else {
-                periods(metrics, range, bucket, origins)
             }
         }
+        if (!loadedDirectly) onFraction?.invoke(1f)
+        return result
     }
 
     /** [bucketedTotals] from Health Connect: a long range as about a month per call. */
@@ -384,16 +522,19 @@ class HealthRepository private constructor(
         range: TimeRangeFilter,
         bucket: Period,
         origins: Set<DataOrigin>,
+        onFraction: ((Float) -> Unit)? = null,
     ): List<AggregationResultGroupedByPeriod> {
         val start = range.localStartTime
         val end = range.localEndTime
-        val pieces = if (start != null && end != null) aggregationPieces(start, end, bucket) else null
+        val pieceDays = if (ReadPolicy.fewerReads) FEWER_READS_PIECE_DAYS else DEFAULT_PIECE_DAYS
+        val pieces = if (start != null && end != null) aggregationPieces(start, end, bucket, pieceDays) else null
         return if (pieces == null) {
             call("periods $bucket whole") { aggregateGroupByPeriod(AggregateGroupByPeriodRequest(metrics, range, bucket, origins)) }
+                .also { onFraction?.invoke(1f) }
         } else {
             // One after another: Health Connect answers them one at a time anyway, and
             // between two pieces another tile's call gets its turn.
-            pieces.flatMap { piece ->
+            pieces.flatMapIndexed { index, piece ->
                 call("periods $bucket piece") {
                     aggregateGroupByPeriod(
                         AggregateGroupByPeriodRequest(
@@ -404,6 +545,7 @@ class HealthRepository private constructor(
                         ),
                     )
                 }.filter { it.startTime >= piece.keepFrom }
+                    .also { onFraction?.invoke((index + 1).toFloat() / pieces.size) }
             }
         }
     }
@@ -559,4 +701,33 @@ class HealthRepository private constructor(
         const val CHART_POINTS = 2000
         val DEFAULT_ZONE: ZoneId get() = ZoneId.systemDefault()
     }
+}
+
+/**
+ * Runs [fetchBatch] for all [keys] in one call; if it fails with a non-quota, non-background
+ * exception and there is more than one key, retries each key individually so one unsupported
+ * metric does not break the rest of the batch.
+ */
+internal suspend fun <K, V> batchFetch(
+    keys: Set<K>,
+    fetchBatch: suspend (Set<K>) -> Map<K, V>,
+    fetchSingle: suspend (K) -> V?,
+): Map<K, V> {
+    if (keys.isEmpty()) return emptyMap()
+    try {
+        return fetchBatch(keys)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (keys.size <= 1 || e.isRateLimited() || e.isBackgroundRefusal()) throw e
+    }
+    val out = LinkedHashMap<K, V>(keys.size)
+    for (key in keys) {
+        val value = catching { fetchSingle(key) }.getOrElse { e ->
+            if (e.isRateLimited() || e.isBackgroundRefusal()) throw e
+            null
+        }
+        if (value != null) out[key] = value
+    }
+    return out
 }

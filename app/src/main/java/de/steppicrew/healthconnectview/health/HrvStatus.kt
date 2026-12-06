@@ -122,23 +122,38 @@ suspend fun HealthRepository.hrvWindow(
     origins: Set<DataOrigin>,
     zone: ZoneId = HealthRepository.DEFAULT_ZONE,
     onProgress: (Float) -> Unit = {},
-): HrvWindow {
-    val from = first.minusDays(HRV_LOOKBACK_DAYS).atStartOfDay(zone).toInstant()
-    val until = last.plusDays(1).atStartOfDay(zone).toInstant()
-    val readings = mutableListOf<HrvReading>()
-    val progress = PageProgress<HeartRateVariabilityRmssdRecord>({ it.time }, onProgress)
-    forEachPage(HeartRateVariabilityRmssdRecord::class, TimeRangeFilter.between(from, until), origins, progress) { page ->
-        page.forEach {
-            // 0 ms is a missing measurement, not a reading: it would pull the night's mean down.
-            if (it.heartRateVariabilityMillis > 0.0) {
-                readings += HrvReading(it.time, it.heartRateVariabilityMillis, it.metadata.dataOrigin.packageName)
+): HrvWindow = sharedHrvWindow(listOf("hrvWindow", first, last, origins, zone)) {
+    val neededFirst = first.minusDays(HRV_LOOKBACK_DAYS)
+    suspend fun readNights(subFirst: LocalDate, subLast: LocalDate, includePriorEvening: Boolean): Map<LocalDate, Double> {
+        val from = (if (includePriorEvening) subFirst.minusDays(1) else subFirst).atStartOfDay(zone).toInstant()
+        val until = subLast.plusDays(1).atStartOfDay(zone).toInstant()
+        val readings = mutableListOf<HrvReading>()
+        val progress = PageProgress<HeartRateVariabilityRmssdRecord>({ it.time }, onProgress)
+        forEachPage(HeartRateVariabilityRmssdRecord::class, TimeRangeFilter.between(from, until), origins, progress) { page ->
+            page.forEach {
+                // 0 ms is a missing measurement, not a reading: it would pull the night's mean down.
+                if (it.heartRateVariabilityMillis > 0.0) {
+                    readings += HrvReading(it.time, it.heartRateVariabilityMillis, it.metadata.dataOrigin.packageName)
+                }
             }
         }
+        val sleeps = sessionsIn(from, until, setOf(Session.Kind.SLEEP))
+        return nightlyHrv(readings, sleeps, zone)
+            .filter { it.date in subFirst..subLast }
+            .associate { it.date to it.mean }
     }
-    val sleeps = sessionsIn(from, until, setOf(Session.Kind.SLEEP))
-    val nights = nightlyHrv(readings, sleeps, zone)
+    val byDate = if (ReadPolicy.keepPastDays) {
+        PastDays.hrvNights(origins, neededFirst, last, LocalDate.now()) { subFirst, subLast ->
+            readNights(subFirst, subLast, includePriorEvening = true)
+        }.also { onProgress(1f) }
+    } else {
+        readNights(neededFirst, last, includePriorEvening = false)
+    }
+    val nights = byDate.entries
+        .sortedBy { it.key }
+        .map { (date, value) -> HrvNight(date, value) }
     val dates = generateSequence(first) { it.plusDays(1) }.takeWhile { !it.isAfter(last) }.toList()
-    return HrvWindow(nights, hrvDays(nights, dates))
+    HrvWindow(nights, hrvDays(nights, dates))
 }
 
 private const val WEEK_DAYS = 7L

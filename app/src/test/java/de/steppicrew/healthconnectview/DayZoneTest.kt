@@ -4,6 +4,8 @@ import java.time.Duration
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import de.steppicrew.healthconnectview.health.ClockChange
+import de.steppicrew.healthconnectview.health.HealthRepository
+import de.steppicrew.healthconnectview.health.ZONE_PROBE_RECORDS
 import de.steppicrew.healthconnectview.health.clockChanges
 import de.steppicrew.healthconnectview.health.Stamp
 import de.steppicrew.healthconnectview.health.clockShifts
@@ -185,6 +187,12 @@ class DayZoneTest {
     @Test
     fun `where neither clock is the phone's, nothing is set aside`() {
         assertEquals(4, settled(twoClocks, ecuador).size)
+    }
+
+    @Test
+    fun `fallback probes stay bounded to one small page`() {
+        assertTrue(ZONE_PROBE_RECORDS in 1..200)
+        assertTrue(ZONE_PROBE_RECORDS <= HealthRepository.PAGE_SIZE)
     }
 
     private companion object {

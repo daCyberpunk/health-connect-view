@@ -5,6 +5,7 @@ import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Health Connect's limit on how often an app may ask, and when it last refused us for it.
@@ -21,12 +22,23 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object RateLimit {
     private val refused = MutableStateFlow<Long?>(null)
+    private val cooldownUntil = AtomicLong(0L)
 
     /** When Health Connect last refused a request for its quota, in epoch millis; null if never. */
     val lastRefusedAt: StateFlow<Long?> = refused.asStateFlow()
 
     fun noteRefused(now: Long = System.currentTimeMillis()) {
         refused.value = now
+        cooldownUntil.set(now + COOLDOWN_MS)
+    }
+
+    /** Whether requests should be short-circuited locally because Health Connect just refused us. */
+    fun isCoolingDown(now: Long = System.currentTimeMillis()): Boolean =
+        now < cooldownUntil.get()
+
+    /** Ends the local cooldown so an explicit user retry can test whether quota replenished. */
+    fun clearCooldown() {
+        cooldownUntil.set(0L)
     }
 
     /** Whether a refusal is recent enough that what failed on screen likely failed for it. */
@@ -35,7 +47,15 @@ object RateLimit {
 
     /** The longer of the platform's windows that a short wait clears. */
     private const val RECENT_MS = 15 * 60 * 1000L
+    internal const val COOLDOWN_MS = 60_000L
 }
+
+/**
+ * Thrown locally by [HealthRepository] while [RateLimit.isCoolingDown] holds, so queued
+ * calls stop hammering Health Connect once it has already refused a request for quota.
+ * Matches [isRateLimited] so screens show the same quota notice.
+ */
+class RateLimitCooldownException : IllegalStateException("Rate limit cooldown active")
 
 /**
  * Whether this is Health Connect refusing a request because the app asked too often.

@@ -17,6 +17,7 @@ import de.steppicrew.healthconnectview.billing.Feature
 import de.steppicrew.healthconnectview.billing.AppEntitlements
 import de.steppicrew.healthconnectview.dashboard.TileColor
 import de.steppicrew.healthconnectview.dashboard.TileFace
+import de.steppicrew.healthconnectview.health.RateLimit
 import de.steppicrew.healthconnectview.health.Span
 import android.app.Application
 import android.util.Log
@@ -42,6 +43,7 @@ import kotlin.reflect.KClass
 import androidx.health.connect.client.records.Record
 import de.steppicrew.healthconnectview.health.CallTally
 import de.steppicrew.healthconnectview.health.HealthRepository
+import de.steppicrew.healthconnectview.health.PastDays
 import de.steppicrew.healthconnectview.health.ReadPolicy
 import de.steppicrew.healthconnectview.health.cycleNow
 import de.steppicrew.healthconnectview.health.mergeCycleDays
@@ -259,6 +261,7 @@ class DashboardViewModel(
      * because a sync has just brought something new that the cache cannot know about.
      */
     fun pullRefresh() {
+        RateLimit.clearCooldown()
         cache = null
         _refreshing.value = true
         refresh()
@@ -685,6 +688,25 @@ class DashboardViewModel(
         }
 
         val started = System.currentTimeMillis()
+        val dayFilter = dayTotalFilter(date)
+        val overviewState = _state.value.overview?.takeIf { !it.locked }
+        val tileBatchSpecs = placeholders
+            .filter { placeholder ->
+                placeholder.granted &&
+                    previous[placeholder.tile.id]?.takeIf { stands(placeholder.tile.typeName) } == null &&
+                    !showsCalendar(placeholder.tile) &&
+                    (!showsWindow(placeholder.tile) || placeholder.tile.span == Span.DAY)
+            }
+            .map { it.spec to deterministicOrigins(it.tile.typeName) }
+        val overviewBatchSpecs = overviewState?.tile?.overviewPicks.orEmpty().mapIndexedNotNull { index, name ->
+            val shownRow = overviewState?.rows?.getOrNull(index)
+            val standing = stands(name) && shownRow != null && !shownRow.data.loading && !shownRow.data.failed
+            if (standing) null else RecordRegistry.specOrNull(name)?.let { it to deterministicOrigins(name) }
+        }
+        for ((origins, metrics) in dayTotalMetricBatches(tileBatchSpecs + overviewBatchSpecs, granted)) {
+            catching { repository.prefetchTotals(metrics, dayFilter, origins) }
+        }
+
         val gate = Semaphore(MAX_CONCURRENT_TILES)
         val read = coroutineScope {
             // The overview with the tiles, not after them: it heads the owner's dashboard, and
@@ -692,7 +714,7 @@ class DashboardViewModel(
             // gate, not the tiles': sharing theirs, the weeks read after each figure queued behind
             // all 37 tiles and came 15 s late, breathing's month later still (11.11.2026). A type
             // that also has a tile of its own is still read once, since the reads are shared.
-            launch(CallTally.Part("overview")) { loadOverview(granted, date, Semaphore(OVERVIEW_CONCURRENT_READS), started, ::stands) }
+            launch(CallTally.Part("overview")) { loadOverview(granted, date, dayFilter, Semaphore(OVERVIEW_CONCURRENT_READS), started, ::stands) }
             val loaded = coroutineScope {
                 placeholders.mapIndexed { index, placeholder ->
                     async {
@@ -705,7 +727,7 @@ class DashboardViewModel(
                             gate.withPermit {
                                 val tileStarted = System.currentTimeMillis()
                                 withContext(CallTally.Part("tile ${placeholder.tile.typeName}")) {
-                                    load(placeholder, date, RecordRegistry.HISTORY_PERMISSION in granted)
+                                    load(placeholder, date, dayFilter, RecordRegistry.HISTORY_PERMISSION in granted)
                                 }.also {
                                     val now = System.currentTimeMillis()
                                     // Times only: which tile waited and which one read slowly.
@@ -846,6 +868,17 @@ class DashboardViewModel(
     }
 
     /**
+     * The origin filter for [typeName] when already known without probing Health Connect, or
+     * null if a global [preferred] app is set with no per-type override so [resolveSource] must
+     * check whether it wrote into the range.
+     */
+    private fun deterministicOrigins(typeName: String): Set<DataOrigin>? = when (val chosen = sources[typeName]) {
+        SourceStore.ALL_SOURCES -> emptySet()
+        null -> if (preferred == null) emptySet() else null
+        else -> setOf(DataOrigin(chosen))
+    }
+
+    /**
      * The overview's rows, in the order chosen: each type's day as its own single cell reads it,
      * through [loadDay], with the day set against the 30 days before. A type no longer known is
      * left out; one not granted keeps its row, to say so. Each row is shown as it is read, as
@@ -855,6 +888,7 @@ class DashboardViewModel(
     private suspend fun loadOverview(
         granted: Set<String>,
         date: LocalDate,
+        dayFilter: TimeRangeFilter,
         gate: Semaphore,
         started: Long,
         stands: (String) -> Boolean = { false },
@@ -873,6 +907,24 @@ class DashboardViewModel(
         }
         publish { shown ->
             shown.takeIf { it.size == picks.size } ?: picks.map { OverviewRow(it.copy(loading = it.granted)) }
+        }
+        val overviewTrendBatches = LinkedHashMap<Set<DataOrigin>, LinkedHashSet<AggregateMetric<*>>>()
+        picks.forEachIndexed { index, placeholder ->
+            val spec = placeholder.spec
+            val shownRow = _state.value.overview?.rows?.getOrNull(index)
+            val standing = stands(spec.type.simpleName.orEmpty()) && shownRow != null && !shownRow.data.loading && !shownRow.data.failed
+            if (!placeholder.granted || standing) return@forEachIndexed
+            val metric = spec.aggregate ?: return@forEachIndexed
+            if (spec.tile.form == TileSpec.Form.SESSIONS || spec.tile.nightlyStatus) return@forEachIndexed
+            if (spec.tile.cumulativeIntraday && date == LocalDate.now()) return@forEachIndexed
+            val origins = deterministicOrigins(spec.type.simpleName.orEmpty()) ?: return@forEachIndexed
+            overviewTrendBatches.getOrPut(origins) { LinkedHashSet() } += metric
+        }
+        val trendStart = date.minusDays(TREND_DAYS.toLong())
+        for ((origins, metrics) in overviewTrendBatches) {
+            gate.withPermit {
+                catching { repository.prefetchDailyMetrics(metrics, trendStart, date, origins) }
+            }
         }
         coroutineScope {
             picks.forEachIndexed { index, placeholder ->
@@ -906,7 +958,7 @@ class DashboardViewModel(
                             var day: OverviewRow? = null
                             show { dailyMeanRow(placeholder, date, withUsual = false).also { day = it } }
                             show {
-                                val month = dailyMeanRow(placeholder, date, withUsual = true)
+                                val month = dailyMeanRow(placeholder, date, withUsual = true, priorDay = day?.data)
                                 month.takeUnless { it.data.failed } ?: requireNotNull(day)
                             }
                         }
@@ -916,7 +968,7 @@ class DashboardViewModel(
                         // type's ring reads it from a year of days: ahead of the figure it kept
                         // steps waiting 10 s on the owner's phone (11.11.2026).
                         else -> {
-                            val row = show { overviewRow(placeholder, date) }
+                            val row = show { overviewRow(placeholder, date, dayFilter) }
                             val week = readsHeatmap(spec) && !row.data.failed
                             if (week || row.data.tile.goalRule != null) {
                                 show {
@@ -935,11 +987,11 @@ class DashboardViewModel(
         Log.i(TAG, "overview (${picks.size} types) in ${System.currentTimeMillis() - started} ms")
     }
 
-    private suspend fun overviewRow(placeholder: TileData, date: LocalDate): OverviewRow {
+    private suspend fun overviewRow(placeholder: TileData, date: LocalDate, dayFilter: TimeRangeFilter): OverviewRow {
         val spec = placeholder.spec
         // The single cell's own path, so the figure is the one the type's tile shows. Its curve
         // is dropped: the overview draws none.
-        val day = loadDay(placeholder, date).copy(curve = emptyList())
+        val day = loadDay(placeholder, date, dayFilter).copy(curve = emptyList())
         val value = day.value
         val metric = spec.aggregate
         // A running total part-way through today is below its usual day by nature, a carried
@@ -981,27 +1033,42 @@ class DashboardViewModel(
      * The latest reading, which its own tile shows, said little about a night of them. Without
      * [withUsual], the day alone: the figure, quickly, before the month behind its strip.
      */
-    private suspend fun dailyMeanRow(placeholder: TileData, date: LocalDate, withUsual: Boolean): OverviewRow {
+    private suspend fun dailyMeanRow(
+        placeholder: TileData,
+        date: LocalDate,
+        withUsual: Boolean,
+        priorDay: TileData? = null,
+    ): OverviewRow {
         val spec = placeholder.spec
         val zone = HealthRepository.DEFAULT_ZONE
         val first = if (withUsual) date.minusDays(TREND_DAYS.toLong()) else date
-        val source = resolveSource(placeholder, dayInstants(date))
+        val source = priorDay?.source ?: resolveSource(placeholder, dayInstants(date))
         val origins = source?.let { setOf(DataOrigin(it)) } ?: emptySet()
-        val daily = DailyReadings(zone, first)
         val reads = Reads()
-        reads.attempt {
-            repository.forEachPage(
-                spec.type,
-                TimeRangeFilter.between(first.atStartOfDay(zone).toInstant(), date.plusDays(1).atStartOfDay(zone).toInstant()),
-                origins,
-            ) { page ->
-                page.forEach { record ->
-                    val origin = record.metadata.dataOrigin.packageName
-                    spec.pointsOf(record).forEach { daily.add(it.time, it.value, origin) }
+        suspend fun readRange(fromDate: LocalDate, untilDate: LocalDate): Map<LocalDate, Double> {
+            val daily = DailyReadings(zone, fromDate)
+            reads.attempt {
+                repository.forEachPage(
+                    spec.type,
+                    TimeRangeFilter.between(fromDate.atStartOfDay(zone).toInstant(), untilDate.atStartOfDay(zone).toInstant()),
+                    origins,
+                ) { page ->
+                    page.forEach { record ->
+                        val origin = record.metadata.dataOrigin.packageName
+                        spec.pointsOf(record).forEach { daily.add(it.time, it.value, origin) }
+                    }
                 }
             }
+            return daily.dailyMeans()
         }
-        val means = daily.dailyMeans()
+        val reuseDay = withUsual && priorDay != null && !priorDay.failed
+        val until = if (reuseDay) date else date.plusDays(1)
+        val fetched = if (ReadPolicy.keepPastDays) {
+            PastDays.dailyMeans(spec.type, origins, first, until, LocalDate.now(), ::readRange)
+        } else {
+            readRange(first, until)
+        }
+        val means = if (reuseDay && priorDay.value != null) fetched + (date to priorDay.value) else fetched
         val value = means[date]
         val usual = value?.takeIf { withUsual }?.let { mean -> trendOf(List(TREND_DAYS) { means[first.plusDays(it.toLong())] })?.copy(recent = mean) }
         return OverviewRow(
@@ -1021,8 +1088,8 @@ class DashboardViewModel(
      * reading of the day, which is a different statement -- a weight, not a sum -- and is the
      * only honest number available for them.
      */
-    private suspend fun load(placeholder: TileData, date: LocalDate, historyGranted: Boolean): TileData {
-        val data = loadTile(placeholder, date, historyGranted)
+    private suspend fun load(placeholder: TileData, date: LocalDate, dayFilter: TimeRangeFilter, historyGranted: Boolean): TileData {
+        val data = loadTile(placeholder, date, dayFilter, historyGranted)
         return adaptiveGoalOf(data, date)?.let { data.copy(adaptiveGoal = it) } ?: data
     }
 
@@ -1048,10 +1115,10 @@ class DashboardViewModel(
         }
     }
 
-    private suspend fun loadTile(placeholder: TileData, date: LocalDate, historyGranted: Boolean): TileData {
+    private suspend fun loadTile(placeholder: TileData, date: LocalDate, dayFilter: TimeRangeFilter, historyGranted: Boolean): TileData {
         val tile = placeholder.tile
         if (showsBody(tile)) {
-            val day = loadDay(placeholder, date)
+            val day = loadDay(placeholder, date, dayFilter)
             val weighed = day.valueDate ?: date
             val readings = bodyReadings(date).map { if (it.date == weighed) it.copy(date = null) else it }
             // Curves only where there is room for them and a window to draw: a 2x2 tile over
@@ -1072,12 +1139,12 @@ class DashboardViewModel(
             return day.copy(bodyReadings = readings, bodyCurves = curves, bodyWindow = start..end, shownSpan = tile.span)
         }
         if (showsCalendar(tile)) return loadCalendar(placeholder, date, historyGranted)
-        if (!showsWindow(tile)) return loadDay(placeholder, date)
+        if (!showsWindow(tile)) return loadDay(placeholder, date, dayFilter)
 
         // The day's own path still supplies a day's number -- a carried weight, a ring, the
         // floor under a running tally -- and the chart comes from the detail screen's loader,
         // so the tile draws exactly the chart its tap opens.
-        val day = if (tile.span == Span.DAY) loadDay(placeholder, date) else null
+        val day = if (tile.span == Span.DAY) loadDay(placeholder, date, dayFilter) else null
         // The window ends on the day shown, as the detail screen's does: a year is the 365
         // days back from it.
         val source = day?.source ?: resolveSource(
@@ -1221,7 +1288,7 @@ class DashboardViewModel(
     }
 
     /** The tile for the dashboard's day, as every single cell shows it. */
-    private suspend fun loadDay(placeholder: TileData, date: LocalDate): TileData {
+    private suspend fun loadDay(placeholder: TileData, date: LocalDate, dayFilter: TimeRangeFilter): TileData {
         val spec = placeholder.spec
 
         // A session tile counts spans rather than measuring a metric, so neither branch below
@@ -1247,7 +1314,7 @@ class DashboardViewModel(
         }
 
         val value = if (metric != null) {
-            dayTotal(spec, metric, date, origins, tile.source, reads)
+            dayTotal(spec, metric, date, dayFilter, origins, tile.source, reads)
         } else {
             reads.attempt {
                 repository.read(
@@ -1265,7 +1332,7 @@ class DashboardViewModel(
         // paired with a carried reading from another day, would be half of two readings.
         val secondaryValue = if (value != null) {
             spec.secondaryAggregate?.let { second ->
-                catching { repository.total(second, dayTotalFilter(date), origins) }.getOrNull()
+                catching { repository.total(second, dayFilter, origins) }.getOrNull()
             }
         } else {
             null
@@ -1290,7 +1357,7 @@ class DashboardViewModel(
         val stackedValue = if (value != null && spec.stackRemainder != null) {
             spec.stackComponents.singleOrNull()?.second?.let { partMetric ->
                 RecordRegistry.all.firstOrNull { it.aggregate == partMetric }?.let { partSpec ->
-                    catching { dayTotal(partSpec, partMetric, date, origins, tile.source, Reads()) }.getOrNull()
+                    catching { dayTotal(partSpec, partMetric, date, dayFilter, origins, tile.source, Reads()) }.getOrNull()
                 }
             }
         } else {
@@ -1315,11 +1382,12 @@ class DashboardViewModel(
         spec: RecordTypeSpec<*>,
         metric: AggregateMetric<*>,
         date: LocalDate,
+        dayFilter: TimeRangeFilter,
         origins: Set<DataOrigin>,
         source: String?,
         reads: Reads,
     ): Double? {
-        val total = reads.attempt { repository.total(metric, dayTotalFilter(date), origins) }
+        val total = reads.attempt { repository.total(metric, dayFilter, origins) }
             // Aggregation returns nothing for an interval as wide as its own bucket -- an
             // app posting one whole-day summary record. Summing that one app's records is
             // safe because a single writer cannot overlap itself; never for the combined
@@ -1372,6 +1440,20 @@ class DashboardViewModel(
      */
     private suspend fun loadTrends(tiles: List<TileData>, date: LocalDate, gate: Semaphore, kept: Set<String> = emptySet()): List<TileData> =
         coroutineScope {
+            val trendStart = date.minusDays(TREND_DAYS.toLong())
+            val trendBatches = LinkedHashMap<Set<DataOrigin>, LinkedHashSet<AggregateMetric<*>>>()
+            for (data in tiles) {
+                if (!data.granted || data.shownSpan != Span.DAY || data.tile.id in kept) continue
+                val metric = data.spec.aggregate?.takeIf { data.spec.tile.form != TileSpec.Form.SESSIONS } ?: continue
+                val origins = data.source?.let { setOf(DataOrigin(it)) } ?: emptySet()
+                if (repository.sharedReads?.dailyValues?.contains(listOf("dailyValues", metric, trendStart, date, origins)) == true) continue
+                trendBatches.getOrPut(origins) { LinkedHashSet() } += metric
+            }
+            for ((origins, metrics) in trendBatches) {
+                gate.withPermit {
+                    catching { repository.prefetchDailyMetrics(metrics, trendStart, date, origins) }
+                }
+            }
             tiles.map { data ->
                 async(CallTally.Part("trend ${data.tile.typeName}")) {
                     // The arrow compares a day with the weeks before it, so it says nothing
@@ -1555,3 +1637,31 @@ private class Reads {
 
 /** How far back Health Connect reads without the history permission. */
 private const val HISTORY_FREE_DAYS = 30L
+
+/**
+ * Groups the aggregate metrics needed for a single day's totals by known data-origin filter.
+ * Entries whose origin is still unresolved (`null`) or whose permission is not granted are left
+ * out so only deterministic origin sets are batched.
+ */
+internal fun dayTotalMetricBatches(
+    specs: List<Pair<RecordTypeSpec<*>, Set<DataOrigin>?>>,
+    granted: Set<String>,
+): Map<Set<DataOrigin>, Set<AggregateMetric<*>>> {
+    val grouped = LinkedHashMap<Set<DataOrigin>, LinkedHashSet<AggregateMetric<*>>>()
+    for ((spec, origins) in specs) {
+        if (origins == null) continue
+        if (spec.permission !in granted) continue
+        if (spec.tile.form == TileSpec.Form.SESSIONS || spec.tile.nightlyStatus) continue
+        val aggregate = spec.aggregate ?: continue
+        val bucket = grouped.getOrPut(origins) { LinkedHashSet() }
+        bucket += aggregate
+        spec.secondaryAggregate?.let { bucket += it }
+        for ((_, partMetric) in spec.stackComponents) {
+            val partPermission = RecordRegistry.all.firstOrNull { it.aggregate == partMetric }?.permission
+            if (partPermission != null && partPermission in granted) {
+                bucket += partMetric
+            }
+        }
+    }
+    return grouped
+}

@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.steppicrew.healthconnectview.health.Availability
 import de.steppicrew.healthconnectview.health.HealthRepository
+import de.steppicrew.healthconnectview.health.ReadPolicy
 import de.steppicrew.healthconnectview.health.TimeRange
 import de.steppicrew.healthconnectview.health.resolveAvailability
 import de.steppicrew.healthconnectview.registry.RecordRegistry
@@ -59,14 +60,21 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
 
     /** The refresh in flight, cancelled when a newer one starts. */
     private var loadJob: Job? = null
+    private var loadStartedAt: Long = 0L
+    private var cachedGranted: Set<String>? = null
+    private var cachedAt: Long = 0L
 
     /**
      * Re-reads permissions and probes again, replacing a refresh still running: `init` and the
      * first ON_RESUME both start one, and two probes racing publish in the order they finish.
      */
     fun refresh() {
+        val now = System.currentTimeMillis()
+        if (loadJob?.isActive == true && now - loadStartedAt < DEBOUNCE_MS) return
         loadJob?.cancel()
+        loadStartedAt = now
         loadJob = viewModelScope.launch {
+            val shared = repository.sharing()
             val availability = resolveAvailability(getApplication())
             if (availability != Availability.Available) {
                 _state.update { it.copy(availability = availability, loading = false) }
@@ -74,7 +82,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             }
 
             val granted = try {
-                repository.grantedPermissions()
+                shared.grantedPermissions()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -83,8 +91,34 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 _state.update { it.copy(availability = availability, grantsUnknown = true, loading = false) }
                 return@launch
             }
-            _state.update { it.copy(availability = availability, granted = granted, grantsUnknown = false, loading = false) }
-            probeForData(granted)
+            val grantedNames = RecordRegistry.all
+                .filter { it.permission in granted }
+                .mapNotNull { it.type.simpleName }
+                .toSet()
+            _state.update { current ->
+                current.copy(
+                    availability = availability,
+                    granted = granted,
+                    status = current.status.filterKeys { it in grantedNames },
+                    grantsUnknown = false,
+                    loading = false,
+                )
+            }
+            val ttlMs = if (ReadPolicy.fewerReads) FEWER_READS_TTL_MS else CACHE_TTL_MS
+            val toProbe = typesToProbe(
+                all = RecordRegistry.all,
+                granted = granted,
+                cached = _state.value.status,
+                cachedGranted = cachedGranted,
+                now = System.currentTimeMillis(),
+                cachedAt = cachedAt,
+                ttlMs = ttlMs,
+            )
+            if (toProbe.isNotEmpty()) {
+                probeForData(shared, toProbe)
+            }
+            cachedGranted = granted
+            cachedAt = System.currentTimeMillis()
         }
     }
 
@@ -93,20 +127,19 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
      * recorded" from "not allowed to look". Each probe reads a single record; concurrency is
      * capped so that granting everything does not fire forty simultaneous IPC calls.
      */
-    private suspend fun probeForData(granted: Set<String>) {
+    private suspend fun probeForData(shared: HealthRepository, specs: List<RecordTypeSpec<*>>) {
         val gate = Semaphore(MAX_CONCURRENT_PROBES)
         val range = TimeRange.YEAR.filter()
         val localRange = TimeRange.YEAR.localFilter()
 
         coroutineScope {
-            RecordRegistry.all
-                .filter { it.permission in granted }
+            specs
                 .map { spec ->
                     async {
                         gate.withPermit {
                             // Not runCatching: that would turn a cancelled probe into a failed one.
                             val status = try {
-                                val has = repository.hasData(
+                                val has = shared.hasData(
                                     type = spec.type,
                                     range = range,
                                     aggregateRange = localRange,
@@ -131,5 +164,29 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
 
     private companion object {
         const val MAX_CONCURRENT_PROBES = 6
+        const val DEBOUNCE_MS = 500L
+        const val CACHE_TTL_MS = 30_000L
+        const val FEWER_READS_TTL_MS = 5 * 60_000L
+    }
+}
+
+internal fun typesToProbe(
+    all: List<RecordTypeSpec<*>>,
+    granted: Set<String>,
+    cached: Map<String, TypeStatus>,
+    cachedGranted: Set<String>?,
+    now: Long,
+    cachedAt: Long,
+    ttlMs: Long,
+): List<RecordTypeSpec<*>> {
+    val candidates = all.filter { it.permission in granted }
+    if (cachedGranted == null || now - cachedAt >= ttlMs) return candidates
+    return candidates.filter { spec ->
+        val name = spec.type.simpleName.orEmpty()
+        val prev = cached[name]
+        spec.permission !in cachedGranted ||
+            prev == null ||
+            prev == TypeStatus.FAILED ||
+            prev == TypeStatus.CHECKING
     }
 }

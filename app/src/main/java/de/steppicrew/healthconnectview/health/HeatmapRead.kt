@@ -101,20 +101,17 @@ suspend fun HealthRepository.readHeatmap(
     // The floor the day is built on -- the basal rate under total calories -- where the
     // shading starts at its mean day.
     val floorPart = spec.floorComponent
-    val days = generateSequence(first) { it.plusDays(PIECE_DAYS) }.takeWhile { it < end }.toList().flatMap { from ->
-        val to = minOf(from.plusDays(PIECE_DAYS), end)
-        bucketedTotals(
-            metric,
-            TimeRangeFilter.between(from.atStartOfDay(), to.atStartOfDay()),
-            Period.ofDays(1),
-            origins,
-            also = setOfNotNull(second, floorPart?.second),
-        ).mapNotNull { bucket ->
-            val value = bucket.result[metric]?.let { numericAggregate(it, metric) } ?: return@mapNotNull null
-            val other = second?.let { bucket.result[it]?.let { v -> numericAggregate(v, it) } }
-            val floor = floorPart?.second?.let { bucket.result[it]?.let { v -> numericAggregate(v, it) } }
-            HeatDay(bucket.startTime.toLocalDate(), value, other, floor)
-        }
+    val days = bucketedTotals(
+        metric,
+        TimeRangeFilter.between(first.atStartOfDay(), end.atStartOfDay()),
+        Period.ofDays(1),
+        origins,
+        also = setOfNotNull(second, floorPart?.second),
+    ).mapNotNull { bucket ->
+        val value = bucket.result[metric]?.let { numericAggregate(it, metric) } ?: return@mapNotNull null
+        val other = second?.let { bucket.result[it]?.let { v -> numericAggregate(v, it) } }
+        val floor = floorPart?.second?.let { bucket.result[it]?.let { v -> numericAggregate(v, it) } }
+        HeatDay(bucket.startTime.toLocalDate(), value, other, floor)
     }
     Log.d(TAG, "${days.size} days of ${spec.type.simpleName} in ${System.currentTimeMillis() - started} ms")
     val floor = days.mapNotNull { it.floor }.takeIf { it.isNotEmpty() }?.average()
@@ -130,8 +127,6 @@ suspend fun HealthRepository.readHeatmap(
 /** One day of a heatmap read: the value, a second one, and the floor beneath it. */
 private class HeatDay(val date: LocalDate, val value: Double, val second: Double?, val floor: Double?)
 
-/** Days per request: a quarter. */
-private const val PIECE_DAYS = 92L
 private const val MINUTES_PER_HOUR = 60.0
 private const val TAG = "Heatmap"
 

@@ -25,9 +25,14 @@ data class AggregationPiece(val from: LocalDateTime, val keepFrom: LocalDateTime
  * Only for buckets of whole days or weeks: a month added to the 31st lands on a different day
  * than a month added to the 1st, so pieces of month buckets could shift the bucket edges.
  */
-fun aggregationPieces(start: LocalDateTime, end: LocalDateTime, bucket: Period): List<AggregationPiece>? {
+fun aggregationPieces(
+    start: LocalDateTime,
+    end: LocalDateTime,
+    bucket: Period,
+    pieceDays: Int = DEFAULT_PIECE_DAYS,
+): List<AggregationPiece>? {
     if (bucket.years != 0 || bucket.months != 0 || bucket.days <= 0) return null
-    val perPiece = maxOf(1, PIECE_DAYS / bucket.days)
+    val perPiece = maxOf(1, pieceDays / bucket.days)
     val step = Period.ofDays(bucket.days * perPiece)
     if (!start.plus(step).plus(step).isBefore(end)) return null
     val pieces = mutableListOf<AggregationPiece>()
@@ -42,4 +47,7 @@ fun aggregationPieces(start: LocalDateTime, end: LocalDateTime, bucket: Period):
 }
 
 /** About a month: short enough that another call waits less than half a second. */
-private const val PIECE_DAYS = 31
+internal const val DEFAULT_PIECE_DAYS = 31
+
+/** Four months per piece when [ReadPolicy.fewerReads] is on: 3-4 calls per year instead of 12-14. */
+internal const val FEWER_READS_PIECE_DAYS = 120

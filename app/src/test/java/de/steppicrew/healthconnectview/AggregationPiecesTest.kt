@@ -1,5 +1,6 @@
 package de.steppicrew.healthconnectview
 
+import de.steppicrew.healthconnectview.health.FEWER_READS_PIECE_DAYS
 import de.steppicrew.healthconnectview.health.aggregationPieces
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -48,5 +49,31 @@ class AggregationPiecesTest {
         assertNull(aggregationPieces(start, end, Period.ofMonths(1)))
         assertNull(aggregationPieces(end.minusDays(30), end, Period.ofDays(1)))
         assertNull(aggregationPieces(end.minusDays(62), end, Period.ofDays(1)))
+    }
+
+    @Test
+    fun `fewer-reads piece size cuts a year of days to four gapless pieces with overlap`() {
+        val pieces = aggregationPieces(start, end, Period.ofDays(1), FEWER_READS_PIECE_DAYS)!!
+        assertEquals(4, pieces.size)
+        assertEquals(start, pieces.first().keepFrom)
+        assertEquals(end, pieces.last().to)
+        pieces.zipWithNext { a, b -> assertEquals(a.to, b.keepFrom) }
+        pieces.drop(1).forEach { assertEquals(it.keepFrom.minusDays(1), it.from) }
+    }
+
+    @Test
+    fun `fewer-reads piece size cuts a year of weeks to four pieces on the week grid`() {
+        val pieces = aggregationPieces(start, end, Period.ofWeeks(1), FEWER_READS_PIECE_DAYS)!!
+        assertTrue(pieces.size <= 4)
+        pieces.forEach { piece ->
+            assertEquals(0, java.time.Duration.between(start, piece.keepFrom).toDays() % 7)
+            assertEquals(0, java.time.Duration.between(start, piece.from).toDays() % 7)
+        }
+    }
+
+    @Test
+    fun `a 28-day month stays a single request at both piece sizes`() {
+        assertNull(aggregationPieces(end.minusDays(28), end, Period.ofDays(1)))
+        assertNull(aggregationPieces(end.minusDays(28), end, Period.ofDays(1), FEWER_READS_PIECE_DAYS))
     }
 }

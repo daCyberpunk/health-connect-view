@@ -2,11 +2,14 @@ package de.steppicrew.healthconnectview.health
 
 import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod
+import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.metadata.DataOrigin
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.reflect.KClass
 
 /**
  * How the app reads, as chosen in the settings. Set at start and on every change, like
@@ -51,10 +54,21 @@ object PastDays {
     /** A day as Health Connect answered it: its bucket, or null where it returned none. */
     private class Day(val bucket: AggregationResultGroupedByPeriod?)
 
+    private data class MeanKey(val type: KClass<out Record>, val origins: Set<DataOrigin>)
+    private data class ZoneKey(val date: LocalDate, val phone: ZoneId)
+    private class Scalar(val value: Double?)
+    private class StoredZone(val zone: ZoneId?)
+
     private val days = ConcurrentHashMap<Key, ConcurrentHashMap<LocalDate, Day>>()
+    private val means = ConcurrentHashMap<MeanKey, ConcurrentHashMap<LocalDate, Scalar>>()
+    private val hrv = ConcurrentHashMap<Set<DataOrigin>, ConcurrentHashMap<LocalDate, Scalar>>()
+    private val zones = ConcurrentHashMap<ZoneKey, StoredZone>()
 
     fun clear() {
         days.clear()
+        means.clear()
+        hrv.clear()
+        zones.clear()
     }
 
     /**
@@ -85,6 +99,74 @@ object PastDays {
         return wanted.mapNotNull { day ->
             fresh[day] ?: kept[day]?.bucket
         }
+    }
+
+    /** Past-day raw-reading means for `[first, end)`, caching only days strictly before [today]. */
+    suspend fun dailyMeans(
+        type: KClass<out Record>,
+        origins: Set<DataOrigin>,
+        first: LocalDate,
+        end: LocalDate,
+        today: LocalDate,
+        fetch: suspend (from: LocalDate, until: LocalDate) -> Map<LocalDate, Double>,
+    ): Map<LocalDate, Double> {
+        val kept = means.getOrPut(MeanKey(type, origins)) { ConcurrentHashMap() }
+        val wanted = dayRange(first, end)
+        val fresh = mutableMapOf<LocalDate, Double>()
+        for (run in missingRuns(wanted) { day -> day < today && kept.containsKey(day) }) {
+            val fetched = fetch(run.first(), run.last().plusDays(1))
+            for (day in run) {
+                val value = fetched[day]
+                if (value != null) fresh[day] = value
+                if (day < today) kept[day] = Scalar(value)
+            }
+        }
+        return buildMap {
+            for (day in wanted) {
+                val value = fresh[day] ?: kept[day]?.value
+                if (value != null) put(day, value)
+            }
+        }
+    }
+
+    /** Past-night HRV means for `[first, last]`, caching only nights strictly before [today]. */
+    suspend fun hrvNights(
+        origins: Set<DataOrigin>,
+        first: LocalDate,
+        last: LocalDate,
+        today: LocalDate,
+        fetch: suspend (from: LocalDate, through: LocalDate) -> Map<LocalDate, Double>,
+    ): Map<LocalDate, Double> {
+        val kept = hrv.getOrPut(origins) { ConcurrentHashMap() }
+        val wanted = dayRange(first, last.plusDays(1))
+        val fresh = mutableMapOf<LocalDate, Double>()
+        for (run in missingRuns(wanted) { day -> day < today && kept.containsKey(day) }) {
+            val fetched = fetch(run.first(), run.last())
+            for (day in run) {
+                val value = fetched[day]
+                if (value != null) fresh[day] = value
+                if (day < today) kept[day] = Scalar(value)
+            }
+        }
+        return buildMap {
+            for (day in wanted) {
+                val value = fresh[day] ?: kept[day]?.value
+                if (value != null) put(day, value)
+            }
+        }
+    }
+
+    /** Past-day recorded time zone, caching only days strictly before [today]. */
+    suspend fun dayZone(
+        date: LocalDate,
+        phone: ZoneId,
+        today: LocalDate,
+        fetch: suspend () -> ZoneId?,
+    ): ZoneId? {
+        if (!date.isBefore(today)) return fetch()
+        val key = ZoneKey(date, phone)
+        zones[key]?.let { return it.zone }
+        return fetch().also { zones[key] = StoredZone(it) }
     }
 
     /** Whether [start]-[end] can be answered day by day: both local midnights, a day apart or more. */

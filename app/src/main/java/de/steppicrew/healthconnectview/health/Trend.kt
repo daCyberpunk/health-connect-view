@@ -2,9 +2,7 @@ package de.steppicrew.healthconnectview.health
 
 import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.records.metadata.DataOrigin
-import androidx.health.connect.client.time.TimeRangeFilter
 import java.time.LocalDate
-import java.time.Period
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -85,14 +83,7 @@ suspend fun HealthRepository.trendBefore(
     origins: Set<DataOrigin>,
 ): TrendResult? {
     val start = date.minusDays(TREND_DAYS.toLong())
-    val byDay = bucketedTotals(
-        metric,
-        TimeRangeFilter.between(start.atStartOfDay(), date.atStartOfDay()),
-        Period.ofDays(1),
-        origins,
-    ).associate { bucket ->
-        bucket.startTime.toLocalDate() to bucket.result[metric]?.let { numericAggregate(it, metric) }
-    }
+    val byDay = dailyMetricValues(metric, start, date, origins)
     return trendOf(List(TREND_DAYS) { byDay[start.plusDays(it.toLong())] })
 }
 

@@ -1,5 +1,7 @@
 package de.steppicrew.healthconnectview
 
+import androidx.health.connect.client.aggregate.AggregateMetric
+import androidx.health.connect.client.records.StepsRecord
 import de.steppicrew.healthconnectview.health.SharedReads
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -79,5 +81,33 @@ class SharedReadsTest {
         reader.cancel()
 
         assertEquals(setOf("own"), waiter.await())
+    }
+
+    @Test
+    fun `a seeded answer is shared without calling the reader`() = runBlocking {
+        val shared = SharedReads()
+        val expected = mapOf<AggregateMetric<*>, Double>(StepsRecord.COUNT_TOTAL to 4200.0)
+        shared.totals.put("k", expected)
+
+        val actual = shared.totals.get("k") { error("must not run") }
+
+        assertEquals(expected, actual)
+        assertEquals(0, shared.issued)
+        assertEquals(1, shared.shared)
+    }
+
+    @Test
+    fun `seeding an already-present key keeps the existing answer`() = runBlocking {
+        val shared = SharedReads()
+        val first = mapOf<AggregateMetric<*>, Double>(StepsRecord.COUNT_TOTAL to 1000.0)
+        val second = mapOf<AggregateMetric<*>, Double>(StepsRecord.COUNT_TOTAL to 9999.0)
+        shared.totals.put("k", first)
+        shared.totals.put("k", second)
+
+        val actual = shared.totals.get("k") { error("must not run") }
+
+        assertEquals(first, actual)
+        assertEquals(0, shared.issued)
+        assertEquals(1, shared.shared)
     }
 }

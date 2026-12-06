@@ -1,6 +1,7 @@
 package de.steppicrew.healthconnectview.ui.insights
 
 import android.app.Application
+import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.lifecycle.AndroidViewModel
@@ -23,6 +24,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -96,10 +98,11 @@ class InsightsViewModel(application: Application) : AndroidViewModel(application
     private fun reload() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            val granted = catching { repository.grantedPermissions() }.getOrDefault(emptySet())
+            val shared = repository.sharing()
+            val granted = catching { shared.grantedPermissions() }.getOrDefault(emptySet())
             val specs = insightTypes(granted)
             _state.value = InsightsState(pending = specs.size, total = specs.size, noAccess = specs.isEmpty())
-            readInsights(repository, sourceStore, specs, date, Semaphore(MAX_CONCURRENT_READS)) { insight ->
+            readInsights(shared, sourceStore, specs, date, Semaphore(MAX_CONCURRENT_READS)) { insight ->
                 _state.update { current ->
                     current.copy(
                         pending = current.pending - 1,
@@ -137,16 +140,45 @@ suspend fun readInsights(
     gate: Semaphore,
     onEach: (Insight?) -> Unit = {},
 ): List<Insight> = coroutineScope {
+    if (specs.isEmpty()) return@coroutineScope emptyList()
+    val shared = if (repository.sharedReads != null) repository else repository.sharing()
     val zone = HealthRepository.DEFAULT_ZONE
-    val start = date.minusDays(TREND_DAYS.toLong()).atStartOfDay(zone).toInstant()
+    val trendStart = date.minusDays(TREND_DAYS.toLong())
+    val start = trendStart.atStartOfDay(zone).toInstant()
     val end = date.atStartOfDay(zone).toInstant()
-    specs.map { spec ->
+    val selections = catching { sourceStore.selections.first() }.getOrDefault(emptyMap())
+    val preferred = catching { sourceStore.preferred.first() }.getOrNull()
+    val resolved = specs.map { spec ->
+        async {
+            val typeName = spec.type.simpleName.orEmpty()
+            val source = if (typeName in selections) {
+                selections.getValue(typeName).takeUnless { it == SourceStore.ALL_SOURCES }
+            } else if (preferred == null) {
+                null
+            } else {
+                gate.withPermit {
+                    catching { sourceStore.openingSource(shared, spec, start, end) }.getOrNull()
+                }
+            }
+            spec to (source?.let { setOf(DataOrigin(it)) } ?: emptySet())
+        }
+    }.awaitAll()
+    val batches = LinkedHashMap<Set<DataOrigin>, LinkedHashSet<AggregateMetric<*>>>()
+    for ((spec, origins) in resolved) {
+        val metric = spec.aggregate ?: continue
+        if (shared.sharedReads?.dailyValues?.contains(listOf("dailyValues", metric, trendStart, date, origins)) == true) continue
+        batches.getOrPut(origins) { LinkedHashSet() } += metric
+    }
+    for ((origins, metrics) in batches) {
+        gate.withPermit {
+            catching { shared.prefetchDailyMetrics(metrics, trendStart, date, origins) }
+        }
+    }
+    resolved.map { (spec, origins) ->
         async {
             val trend = gate.withPermit {
                 catching {
-                    val source = sourceStore.openingSource(repository, spec, start, end)
-                    val origins = source?.let { setOf(DataOrigin(it)) } ?: emptySet()
-                    repository.trendBefore(requireNotNull(spec.aggregate), date, origins)
+                    shared.trendBefore(requireNotNull(spec.aggregate), date, origins)
                 }.getOrNull()
             }
             trend?.let { Insight(spec, it) }.also(onEach)

@@ -50,39 +50,49 @@ suspend fun HealthRepository.dayZone(date: LocalDate, phone: ZoneId = HealthRepo
     recordedDayZone(date, phone) ?: phone
 
 /** [dayZone], or null where the day has no record to tell. */
-suspend fun HealthRepository.recordedDayZone(date: LocalDate, phone: ZoneId = HealthRepository.DEFAULT_ZONE): ZoneId? {
-    // UTC+14 begins a day first and UTC-12 ends it last.
-    val range = TimeRangeFilter.between(
-        date.atStartOfDay(ZoneOffset.ofHours(EARLIEST_HOURS)).toInstant(),
-        date.plusDays(1).atStartOfDay(ZoneOffset.ofHours(LATEST_HOURS)).toInstant(),
-    )
-    val probes: List<suspend () -> List<Stamp>> = listOf(
-        {
-            read(ExerciseSessionRecord::class, range).mapNotNull { r -> stamp(r.endTime, r.endZoneOffset, r) } +
-                read(SleepSessionRecord::class, range).mapNotNull { r -> stamp(r.endTime, r.endZoneOffset, r) }
-        },
-        {
-            val stamps = mutableListOf<Stamp>()
-            forEachPage(StepsRecord::class, range) { page ->
-                page.forEach { r -> stamp(r.startTime, r.startZoneOffset, r)?.let { stamps += it } }
+suspend fun HealthRepository.recordedDayZone(date: LocalDate, phone: ZoneId = HealthRepository.DEFAULT_ZONE): ZoneId? =
+    sharedDayZone(listOf("dayZone", date, phone)) {
+        val readZone: suspend () -> ZoneId? = {
+            // UTC+14 begins a day first and UTC-12 ends it last.
+            val range = TimeRangeFilter.between(
+                date.atStartOfDay(ZoneOffset.ofHours(EARLIEST_HOURS)).toInstant(),
+                date.plusDays(1).atStartOfDay(ZoneOffset.ofHours(LATEST_HOURS)).toInstant(),
+            )
+            val probes: List<suspend () -> List<Stamp>> = listOf(
+                {
+                    read(ExerciseSessionRecord::class, range, maxRecords = ZONE_PROBE_RECORDS)
+                        .mapNotNull { r -> stamp(r.endTime, r.endZoneOffset, r) } +
+                        read(SleepSessionRecord::class, range, maxRecords = ZONE_PROBE_RECORDS)
+                            .mapNotNull { r -> stamp(r.endTime, r.endZoneOffset, r) }
+                },
+                {
+                    read(StepsRecord::class, range, maxRecords = ZONE_PROBE_RECORDS)
+                        .mapNotNull { r -> stamp(r.startTime, r.startZoneOffset, r) }
+                },
+                {
+                    read(HeartRateRecord::class, range, maxRecords = ZONE_PROBE_RECORDS)
+                        .mapNotNull { r -> stamp(r.startTime, r.startZoneOffset, r) }
+                },
+            )
+            var found: ZoneId? = null
+            for (probe in probes) {
+                val moments = settled(catching { probe() }.getOrDefault(emptyList()), phone)
+                    .filter { (time, offset) -> time.atOffset(offset).toLocalDate() == date }
+                if (moments.isNotEmpty()) {
+                    found = zoneOfDay(date, moments, phone)
+                    break
+                }
             }
-            stamps
-        },
-        {
-            val stamps = mutableListOf<Stamp>()
-            forEachPage(HeartRateRecord::class, range) { page ->
-                page.forEach { r -> stamp(r.startTime, r.startZoneOffset, r)?.let { stamps += it } }
-            }
-            stamps
-        },
-    )
-    for (probe in probes) {
-        val moments = settled(catching { probe() }.getOrDefault(emptyList()), phone)
-            .filter { (time, offset) -> time.atOffset(offset).toLocalDate() == date }
-        if (moments.isNotEmpty()) return zoneOfDay(date, moments, phone)
+            found
+        }
+        if (ReadPolicy.keepPastDays) {
+            PastDays.dayZone(date, phone, LocalDate.now(), readZone)
+        } else {
+            readZone()
+        }
     }
-    return null
-}
+
+internal const val ZONE_PROBE_RECORDS = 100
 
 /**
  * Where a day's clock is not a plain 24 hours. Each day is drawn whole on its own clock (see

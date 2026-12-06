@@ -1,13 +1,19 @@
 package de.steppicrew.healthconnectview
 
 import de.steppicrew.healthconnectview.health.RateLimit
+import de.steppicrew.healthconnectview.health.RateLimitCooldownException
 import de.steppicrew.healthconnectview.health.isBackgroundRefusal
 import de.steppicrew.healthconnectview.health.isRateLimited
+import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RateLimitTest {
+    @After
+    fun clearCooldown() {
+        RateLimit.clearCooldown()
+    }
     /** Word for word what the Health Connect app on Android 13 sent, 01.12.2026. */
     private val android13 = "Request rejected. Rate limited request quota has been exceeded. " +
         "Please wait until quota has replenished before making further requests."
@@ -48,5 +54,30 @@ class RateLimitTest {
         assertTrue(background.isBackgroundRefusal())
         assertFalse(background.isRateLimited())
         assertFalse(IllegalStateException(android13).isBackgroundRefusal())
+    }
+
+    @Test
+    fun `cooldown exception is recognised as rate-limited and not a background refusal`() {
+        val ex = RateLimitCooldownException()
+        assertTrue(ex.isRateLimited())
+        assertFalse(ex.isBackgroundRefusal())
+    }
+
+    @Test
+    fun `noteRefused activates cooldown for COOLDOWN_MS and expires afterwards`() {
+        val at = 2_000_000L
+        RateLimit.noteRefused(at)
+        assertTrue(RateLimit.isCoolingDown(at))
+        assertTrue(RateLimit.isCoolingDown(at + RateLimit.COOLDOWN_MS - 1))
+        assertFalse(RateLimit.isCoolingDown(at + RateLimit.COOLDOWN_MS))
+    }
+
+    @Test
+    fun `clearCooldown ends the circuit breaker while keeping the recent refusal notice`() {
+        val at = 3_000_000L
+        RateLimit.noteRefused(at)
+        RateLimit.clearCooldown()
+        assertFalse(RateLimit.isCoolingDown(at))
+        assertTrue(RateLimit.recentlyRefused(RateLimit.lastRefusedAt.value, now = at + 1_000L))
     }
 }

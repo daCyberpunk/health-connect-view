@@ -8,6 +8,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -49,11 +51,22 @@ class SharedReads {
     internal val periods = Answers<List<AggregationResultGroupedByPeriod>>()
     internal val durations = Answers<List<AggregationResultGroupedByDuration>>()
     internal val totals = Answers<Map<AggregateMetric<*>, Double>>()
+    internal val dailyValues = Answers<Map<LocalDate, Double>>()
+    internal val openTallies = Answers<Double?>()
+    internal val dayZones = Answers<ZoneId?>()
+    internal val hrvWindows = Answers<HrvWindow>()
     internal val apps = Answers<Set<String>>()
 
     /** The answers of one kind, keyed by everything their request depends on. */
     internal inner class Answers<V> {
         private val answers = ConcurrentHashMap<Any, CompletableDeferred<V>>()
+
+        /** Seeds an answer read as part of a batch so later callers share it without another IPC call. */
+        fun put(key: Any, value: V) {
+            answers.putIfAbsent(key, CompletableDeferred(value))
+        }
+
+        fun contains(key: Any): Boolean = answers.containsKey(key)
 
         suspend fun get(key: Any, read: suspend () -> V): V {
             while (true) {
