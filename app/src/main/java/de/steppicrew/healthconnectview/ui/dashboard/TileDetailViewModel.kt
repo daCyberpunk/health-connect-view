@@ -76,9 +76,56 @@ import de.steppicrew.healthconnectview.health.nightsByMorning
 import de.steppicrew.healthconnectview.health.sessionsIn
 import de.steppicrew.healthconnectview.health.splitByTraining
 import de.steppicrew.healthconnectview.health.trainingDays
+import de.steppicrew.healthconnectview.health.RateLimit
+import de.steppicrew.healthconnectview.health.isBackgroundRefusal
+import de.steppicrew.healthconnectview.health.isRateLimited
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import de.steppicrew.healthconnectview.util.catching
+
+internal data class DetailWindowKey(
+    val typeName: String,
+    val span: Span,
+    val end: LocalDate,
+    val source: String?,
+    val night: Boolean,
+    val historyGranted: Boolean,
+)
+
+internal class DetailWindowCache<V>(private val maxEntries: Int = MAX_CACHED_WINDOWS) {
+    private val map = object : LinkedHashMap<DetailWindowKey, V>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DetailWindowKey, V>?): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    fun get(key: DetailWindowKey): V? = map[key]
+
+    @Synchronized
+    fun put(key: DetailWindowKey, value: V) {
+        map[key] = value
+    }
+
+    @Synchronized
+    fun update(key: DetailWindowKey, transform: (V) -> V) {
+        val current = map[key] ?: return
+        map[key] = transform(current)
+    }
+
+    @Synchronized
+    fun remove(key: DetailWindowKey) {
+        map.remove(key)
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+}
+
+internal const val MAX_CACHED_WINDOWS = 8
 
 /**
  * One type, over a span that can be stepped backwards and forwards.
@@ -107,6 +154,21 @@ class TileDetailViewModel(
 
     private val _state = MutableStateFlow<UiState<TileDetailData>>(UiState.Loading)
     val state: StateFlow<UiState<TileDetailData>> = _state.asStateFlow()
+
+    private data class CachedWindow(val data: TileDetailData, val records: List<Record>)
+
+    private val windowCache = DetailWindowCache<CachedWindow>()
+    private var lastGranted: Set<String>? = null
+
+    private fun currentWindowKey(spec: RecordTypeSpec<*>, span: Span, historyGranted: Boolean) =
+        DetailWindowKey(
+            typeName = spec.type.simpleName.orEmpty(),
+            span = span,
+            end = shownEnd,
+            source = selectedSource,
+            night = _night.value && span == Span.DAY && spec.tile.nightView,
+            historyGranted = historyGranted,
+        )
 
     /** Outcome of the last export, for a snackbar; one event per export. */
     private val _exportResults = MutableSharedFlow<ExportResult>(extraBufferCapacity = 1)
@@ -434,6 +496,8 @@ class TileDetailViewModel(
      * the page down, most likely after a sync brought something in.
      */
     fun pullRefresh() {
+        RateLimit.clearCooldown()
+        windowCache.clear()
         curveCache.clear()
         personalRecords.clear()
         _refreshing.value = true
@@ -482,24 +546,39 @@ class TileDetailViewModel(
         val back = offset + yearSteps(span)
         val capped = span.needsHistoryPermission(back, shownEnd) && !_historyGranted.value
         val started = System.currentTimeMillis()
-        val earlier = catching {
+        val earlierResult = catching {
             TileChartLoader(repository, dashboardStore, today = shownEnd)
                 .chart(spec, span, back, capped, selectedSource, deferExtras = true, withStreak = false, night = _night.value)
-        }.getOrNull()
+        }
+        val earlier = earlierResult.getOrNull()
         currentCoroutineContext().ensureActive()
         val shift = Duration.between(windowStart(span, back, shownEnd), windowStart(span, offset, shownEnd))
         // Counts and timing only, never a reading.
         Log.d(TAG, "year earlier: ${earlier?.points?.size ?: 0} points in ${System.currentTimeMillis() - started} ms")
+        val previousYear = earlier?.points.orEmpty().map { point -> point.copy(time = point.time.plus(shift)) }
+        val previousTotal = earlier?.total
+        val previousSecondaryTotal = earlier?.secondaryTotal
         _state.update { current ->
             (current as? UiState.Data)?.let {
                 UiState.Data(
                     it.value.copy(
-                        previousYear = earlier?.points.orEmpty().map { point -> point.copy(time = point.time.plus(shift)) },
-                        previousTotal = earlier?.total,
-                        previousSecondaryTotal = earlier?.secondaryTotal,
+                        previousYear = previousYear,
+                        previousTotal = previousTotal,
+                        previousSecondaryTotal = previousSecondaryTotal,
                     ),
                 )
             } ?: current
+        }
+        if (earlierResult.isSuccess) {
+            windowCache.update(currentWindowKey(spec, span, _historyGranted.value)) {
+                it.copy(
+                    data = it.data.copy(
+                        previousYear = previousYear,
+                        previousTotal = previousTotal,
+                        previousSecondaryTotal = previousSecondaryTotal,
+                    ),
+                )
+            }
         }
     }
 
@@ -556,17 +635,38 @@ class TileDetailViewModel(
                 _state.update { UiState.Error.of(e) }
                 return@run
             }
+            if (lastGranted != null && lastGranted != granted) {
+                windowCache.clear()
+            }
+            lastGranted = granted
             if (spec.permission !in granted) {
                 _state.update { UiState.NoPermission }
                 return@run
             }
 
-            _historyGranted.value = RecordRegistry.HISTORY_PERMISSION in granted
+            val historyGranted = RecordRegistry.HISTORY_PERMISSION in granted
+            _historyGranted.value = historyGranted
             historyKnown = true
             val span = _span.value
             val offset = 0
-            val capped = span.needsHistoryPermission(offset, shownEnd) &&
-                RecordRegistry.HISTORY_PERMISSION !in granted
+            val cacheKey = currentWindowKey(spec, span, historyGranted)
+            windowCache.get(cacheKey)?.let { cached ->
+                windowList = cached.records
+                _progress.value = null
+                _emptyRecord.value = null
+                _latestBefore.value = null
+                val shownData = if (!_comparing.value && cached.data.previousYear != null) {
+                    cached.data.copy(previousYear = null, previousTotal = null, previousSecondaryTotal = null)
+                } else {
+                    cached.data
+                }
+                _state.update { UiState.Data(shownData) }
+                if (_comparing.value && cached.data.previousYear == null && comparesYear(span)) {
+                    showPreviousYear(spec, span, offset)
+                }
+                return@run
+            }
+            val capped = span.needsHistoryPermission(offset, shownEnd) && !historyGranted
 
             val loadStarted = System.currentTimeMillis()
             val result = catching {
@@ -588,36 +688,62 @@ class TileDetailViewModel(
             _progress.value = null
             Log.d(TAG, "load of ${spec.type.simpleName} in ${System.currentTimeMillis() - loadStarted} ms")
             result.fold(
-                onSuccess = { data ->
+                onSuccess = { (data, cacheable) ->
                     val empty = data.points.isEmpty() && data.total == null &&
                         data.records.isEmpty() && data.sessions.isEmpty()
                     // An empty window still has a best: VO2 max is measured now and then, and
                     // most single days of it would otherwise never show its record.
                     _emptyRecord.value = data.record.takeIf { empty }
                     _state.update { if (empty) UiState.Empty else UiState.Data(data) }
+                    if (!empty && cacheable) {
+                        windowCache.put(cacheKey, CachedWindow(data, data.records))
+                    }
                     if (empty) _latestBefore.value = latestBefore(spec, windowStart(span, offset, shownEnd))
                     if (!empty && spec.type == RestingHeartRateRecord::class && marksTraining(spec, span)) {
-                        val split = trainingNightsFor(span, offset, data.trainingDays)
+                        val splitResult = catching { trainingNightsFor(span, offset, data.trainingDays) }
                         ensureActive()
+                        val split = splitResult.getOrNull()
                         // Found or not, its held place is given up.
                         _state.update { current ->
                             (current as? UiState.Data)?.let {
                                 UiState.Data(it.value.copy(trainingNights = split, trainingNightsPending = false))
                             } ?: current
                         }
+                        if (splitResult.isSuccess) {
+                            windowCache.update(cacheKey) {
+                                it.copy(data = it.data.copy(trainingNights = split, trainingNightsPending = false))
+                            }
+                        } else {
+                            windowCache.remove(cacheKey)
+                        }
                     }
                     if (!empty && _comparing.value) showPreviousYear(spec, span, offset)
                     if (!empty && data.heatmapPending) {
-                        val heatmap = if (data.dayValues.isNotEmpty()) {
-                            yearHeatmap(data.dayValues, span.startDate(offset, shownEnd), span.endDate(offset, shownEnd).minusDays(1), fromZero = countsFromZero(spec))
+                        val heatmapResult = if (data.dayValues.isNotEmpty()) {
+                            Result.success(
+                                yearHeatmap(
+                                    data.dayValues,
+                                    span.startDate(offset, shownEnd),
+                                    span.endDate(offset, shownEnd).minusDays(1),
+                                    fromZero = countsFromZero(spec),
+                                ),
+                            )
                         } else {
-                            heatmapFor(spec, span, offset, selectedSource)
+                            catching { heatmapFor(spec, span, offset, selectedSource) }
                         }
                         ensureActive()
+                        val heatmap = heatmapResult.getOrNull()
                         _state.update { current ->
                             (current as? UiState.Data)?.let {
                                 UiState.Data(it.value.copy(heatmap = heatmap, heatmapPending = false))
                             } ?: current
+                        }
+                        if (heatmapResult.isSuccess) {
+                            windowCache.update(cacheKey) {
+                                it.copy(data = it.data.copy(heatmap = heatmap, heatmapPending = false))
+                            }
+                        } else {
+                            windowCache.remove(cacheKey)
                         }
                     }
                 },
@@ -708,7 +834,9 @@ class TileDetailViewModel(
         historyCapped: Boolean,
         source: String?,
         onChartReady: (TileDetailData) -> Unit = {},
-    ): TileDetailData = coroutineScope {
+    ): Pair<TileDetailData, Boolean> = coroutineScope {
+        val recordsRefusal = AtomicReference<Throwable?>(null)
+        val secondaryRefused = AtomicBoolean(false)
         val metric = spec.aggregate
         val origins = source?.let { setOf(DataOrigin(it)) } ?: emptySet()
         val loader = TileChartLoader(repository, dashboardStore, today = shownEnd)
@@ -729,6 +857,11 @@ class TileDetailViewModel(
         val recordsRead = async {
             catching {
                 repository.recordsIn(spec, windowStart, windowEnd, origins, HealthRepository.LIST_RECORDS)
+            }.onFailure {
+                if (it.isRefusal()) {
+                    recordsRefusal.set(it)
+                    secondaryRefused.set(true)
+                }
             }.getOrDefault(emptyList())
         }
         // Only to name the other writers when one is selected, so one page is enough: the
@@ -742,6 +875,8 @@ class TileDetailViewModel(
                     repository.recordsIn(spec, windowStart, windowEnd, maxRecords = HealthRepository.PAGE_SIZE)
                         .map { spec.originOf(it) }
                         .toSet()
+                }.onFailure {
+                    if (it.isRefusal()) secondaryRefused.set(true)
                 }.getOrDefault(emptySet())
             }
         }
@@ -750,6 +885,7 @@ class TileDetailViewModel(
         val aggregateOriginsRead = chart.aggregateOrigins?.let { known -> async { known } } ?: metric?.let { aggregate ->
             async {
                 catching { repository.contributingApps(aggregate, span.localFilter(offset, shownEnd)) }
+                    .onFailure { if (it.isRefusal()) secondaryRefused.set(true) }
                     .getOrDefault(emptySet())
             }
         }
@@ -774,6 +910,8 @@ class TileDetailViewModel(
                             )
                         }
                     splitByDayPart(readings, chart.zone)
+                }.onFailure {
+                    if (it.isRefusal()) secondaryRefused.set(true)
                 }.getOrNull()
             }
         } else {
@@ -795,9 +933,11 @@ class TileDetailViewModel(
                         also = Nutrient.metrics - first.metric,
                     ).map { bucket ->
                         Nutrient.entries.mapNotNull { nutrient ->
-                            bucket.result[nutrient.metric]?.let { nutrient to nutrient.ofKilograms(it) }
+                            bucket.result[nutrient.metric]?.let { nutrient to nutrient.of(it) }
                         }.toMap()
                     }.let(::nutrientTotals)
+                }.onFailure {
+                    if (it.isRefusal()) secondaryRefused.set(true)
                 }.getOrDefault(emptyList())
             }
         } else {
@@ -806,6 +946,9 @@ class TileDetailViewModel(
 
         // Newest first, matching how the other list reads.
         val records = recordsRead.await()
+        if (chart.points.isEmpty() && chart.total == null && chart.sessions.isEmpty()) {
+            recordsRefusal.get()?.let { throw it }
+        }
 
         // Deliberately unfiltered: this drives the source picker, so it must list every app
         // that wrote into the window. Scoping it to the current selection would collapse the
@@ -829,6 +972,8 @@ class TileDetailViewModel(
                     repository.recordsIn(spec, windowStart, windowEnd, maxRecords = HealthRepository.PAGE_SIZE)
                         .map { spec.originOf(it) }
                         .toSet()
+                }.onFailure {
+                    if (it.isRefusal()) secondaryRefused.set(true)
                 }.getOrDefault(emptySet()) + records.map { spec.originOf(it) }
             } else {
                 records.map { spec.originOf(it) }.toSet()
@@ -850,7 +995,20 @@ class TileDetailViewModel(
         // Off the main thread: only the Health Connect calls themselves leave it, and building
         // and counting the sessions behind a 48-day activity streak then ran on it while the
         // screen was already in use -- dragging a route's marker turned visibly laggy.
-        val extras = withContext(Dispatchers.Default) { loader.extras() }
+        val extras = catching {
+            withContext(Dispatchers.Default) { loader.extras() }
+        }.getOrElse { error ->
+            if (error.isRefusal()) {
+                secondaryRefused.set(true)
+                if (chart.points.isNotEmpty() || chart.total != null || chart.sessions.isNotEmpty()) {
+                    ChartExtras()
+                } else {
+                    throw error
+                }
+            } else {
+                throw error
+            }
+        }
         // Last, and once per type and source: it does not depend on the window on screen, and
         // reading a year again on every swipe would queue behind the next window's chart.
         // With the history permission in the key: allowing older data changes the answer.
@@ -866,6 +1024,7 @@ class TileDetailViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e.isRefusal()) secondaryRefused.set(true)
                 null
             }
         }
@@ -874,11 +1033,13 @@ class TileDetailViewModel(
                 // From the day before the window: its first morning's night follows that day.
                 val sessions = repository.sessionsIn(windowStart.minus(Duration.ofDays(1)), windowEnd, setOf(Session.Kind.EXERCISE))
                 trainingDays(sessions, HealthRepository.DEFAULT_ZONE)
+            }.onFailure {
+                if (it.isRefusal()) secondaryRefused.set(true)
             }.getOrDefault(emptySet())
         } else {
             emptySet()
         }
-        listed.copy(
+        val complete = listed.copy(
             baseline = extras.baseline,
             usualBand = extras.usualBand,
             trend = extras.trend,
@@ -891,7 +1052,10 @@ class TileDetailViewModel(
             heatmapPending = showsHeatmap(spec, span, listed.dayValues) &&
                 AppEntitlements.current.pro.value.allows(Feature.YEAR_HEATMAP),
         )
+        complete to !secondaryRefused.get()
     }
+
+    private fun Throwable.isRefusal(): Boolean = isRateLimited() || isBackgroundRefusal()
 
     /**
      * Each night's lowest heart rate in the window, split by the day before it, read last
