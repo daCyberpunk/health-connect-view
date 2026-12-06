@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.aggregate.AggregateMetric
+import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.StepsRecord
@@ -12,7 +13,6 @@ import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.lifecycle.lifecycleScope
 import de.steppicrew.healthconnectview.health.HealthRepository
-import de.steppicrew.healthconnectview.health.PeriodAggregateBucket
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.Period
@@ -57,7 +57,6 @@ class YearSplitActivity : ComponentActivity() {
             for ((name, metric, bucket) in cases) {
                 val whole = timed("$name one request") {
                     client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(setOf(metric), range, bucket))
-                        .map { PeriodAggregateBucket.fromSdk(it, setOf(metric)) }
                 }
                 val split = timed("$name in pieces") { repository.bucketedTotals(metric, range, bucket) }
                 Log.i(TAG, "$name buckets one=${whole.size} pieces=${split.size} ${agree(whole, split, metric)}")
@@ -82,7 +81,7 @@ class YearSplitActivity : ComponentActivity() {
         suspend fun ask(from: java.time.LocalDateTime, to: java.time.LocalDateTime) =
             client.aggregateGroupByPeriod(
                 AggregateGroupByPeriodRequest(setOf(metric), TimeRangeFilter.between(from, to), month),
-            ).map { PeriodAggregateBucket.fromSdk(it, setOf(metric)) }
+            )
         val whole = timed("hr max one request") { ask(start, end) }
         val single = timed("hr max month by month") {
             starts.flatMap { ask(it, minOf(it.plus(month), end)) }
@@ -108,12 +107,12 @@ class YearSplitActivity : ComponentActivity() {
      * value is logged.
      */
     private fun agree(
-        a: List<PeriodAggregateBucket>,
-        b: List<PeriodAggregateBucket>,
+        a: List<AggregationResultGroupedByPeriod>,
+        b: List<AggregationResultGroupedByPeriod>,
         metric: AggregateMetric<*>,
     ): String {
-        fun byDay(list: List<PeriodAggregateBucket>) =
-            list.associate { it.startTime.toLocalDate() to it.result[metric] }
+        fun byDay(list: List<AggregationResultGroupedByPeriod>) =
+            list.associate { it.startTime.toLocalDate() to it.result[metric]?.let(::number) }
         val left = byDay(a)
         val right = byDay(b)
         val days = (left.keys + right.keys).sorted()

@@ -93,6 +93,11 @@ fun Throwable.isBackgroundRefusal(): Boolean = generateSequence(this) { it.cause
     e.message.orEmpty().let { message -> BACKGROUND_WORDS.any { message.contains(it, ignoreCase = true) } }
 }
 
+/** Lets a rate-limit or background refusal through instead of turning it into "no data". */
+fun <T> Result<T>.rethrowRefusal(): Result<T> = onFailure {
+    if (it.isRateLimited() || it.isBackgroundRefusal()) throw it
+}
+
 private val BACKGROUND_WORDS = listOf("must be in foreground", "READ_HEALTH_DATA_IN_BACKGROUND", "from other applications")
 private val RATE_LIMIT_WORDS = listOf("rate limit", "quota")
 private const val MAX_CAUSES = 8

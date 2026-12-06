@@ -331,7 +331,7 @@ suspend fun HealthRepository.sessionsIn(
     val exercise = if (Session.Kind.EXERCISE in kinds) {
         catching {
             read(ExerciseSessionRecord::class, range).map { it.toSession() }
-        }.getOrDefault(emptyList())
+        }.rethrowRefusal().getOrDefault(emptyList())
     } else {
         emptyList()
     }
@@ -342,7 +342,7 @@ suspend fun HealthRepository.sessionsIn(
         catching {
             @OptIn(ExperimentalMindfulnessSessionApi::class)
             read(MindfulnessSessionRecord::class, range).map { it.toSession() }
-        }.getOrDefault(emptyList())
+        }.rethrowRefusal().getOrDefault(emptyList())
     } else {
         emptyList()
     }
@@ -350,7 +350,7 @@ suspend fun HealthRepository.sessionsIn(
     val sleep = if (Session.Kind.SLEEP in kinds) {
         catching {
             read(SleepSessionRecord::class, range).map { it.toSession() }
-        }.getOrDefault(emptyList())
+        }.rethrowRefusal().getOrDefault(emptyList())
     } else {
         emptyList()
     }

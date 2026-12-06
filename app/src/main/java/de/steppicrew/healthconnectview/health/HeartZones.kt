@@ -174,7 +174,7 @@ suspend fun HealthRepository.observedMaxHeartRate(today: LocalDate = LocalDate.n
             // Not kept: the next workout opened tries again.
             return@withLock null
         }
-        val maxima = months.mapNotNull { it.result[HeartRateRecord.BPM_MAX]?.toLong() }.sortedDescending()
+        val maxima = months.mapNotNull { it.result[HeartRateRecord.BPM_MAX] }.sortedDescending()
         maxima.getOrNull(SPIKE_MONTHS)?.toInt().also { ObservedMax.known = today to it }
     }
 

@@ -4,8 +4,12 @@ import de.steppicrew.healthconnectview.health.RateLimit
 import de.steppicrew.healthconnectview.health.RateLimitCooldownException
 import de.steppicrew.healthconnectview.health.isBackgroundRefusal
 import de.steppicrew.healthconnectview.health.isRateLimited
+import de.steppicrew.healthconnectview.health.rethrowRefusal
+import de.steppicrew.healthconnectview.util.catching
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,5 +83,52 @@ class RateLimitTest {
         RateLimit.clearCooldown()
         assertFalse(RateLimit.isCoolingDown(at))
         assertTrue(RateLimit.recentlyRefused(RateLimit.lastRefusedAt.value, now = at + 1_000L))
+    }
+
+    @Test
+    fun `rethrowRefusal rethrows Android 13 quota refusal`() {
+        val ex = IllegalStateException(android13)
+        val thrown = assertThrows(IllegalStateException::class.java) {
+            catching<String> { throw ex }.rethrowRefusal()
+        }
+        assertEquals(ex, thrown)
+    }
+
+    @Test
+    fun `rethrowRefusal rethrows RateLimitCooldownException`() {
+        val ex = RateLimitCooldownException()
+        val thrown = assertThrows(RateLimitCooldownException::class.java) {
+            catching<String> { throw ex }.rethrowRefusal()
+        }
+        assertEquals(ex, thrown)
+    }
+
+    @Test
+    fun `rethrowRefusal rethrows background refusal`() {
+        val background = IllegalStateException(
+            "android.health.connect.HealthConnectException: java.lang.SecurityException: " +
+                "de.steppicrew.healthconnectviewmust be in foreground to call aggregate method: " +
+                "uid 10013 does not have android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND.",
+        )
+        val thrown = assertThrows(IllegalStateException::class.java) {
+            catching<String> { throw background }.rethrowRefusal()
+        }
+        assertEquals(background, thrown)
+    }
+
+    @Test
+    fun `rethrowRefusal lets non-refusal exceptions fall through to getOrDefault`() {
+        val result = catching<String> { throw IllegalArgumentException("unsupported") }
+            .rethrowRefusal()
+            .getOrDefault("fallback")
+        assertEquals("fallback", result)
+    }
+
+    @Test
+    fun `rethrowRefusal passes successes through unchanged`() {
+        val result = catching { "ok" }
+            .rethrowRefusal()
+            .getOrDefault("fallback")
+        assertEquals("ok", result)
     }
 }

@@ -97,6 +97,12 @@ read. Charts for the twelve chartable types with no aggregate metric go through
 `readForChart()`, which pages the whole range and thins as it goes. Everything else charts
 from `dailyTotals()` and is unaffected.
 
+**`pageToken` is `""` at end-of-stream on Android 13 and older.** On Android 14+
+(`HealthConnectClientUpsideDownImpl`), `-1L` is mapped to `null`, whereas on Android 13 and
+older (`ProtoToReadRecordsResponseKt` against the standalone Health Connect APK)
+`ReadRecordsResponse.pageToken` comes back as `""` rather than `null` at end-of-stream. Callers
+must always go through `nextPageToken` / `hasMorePages` rather than checking `!= null`.
+
 **Never sum raw records.** Several apps write the same metric — on a real device 12 of 16
 populated types had 2-3 writers — so records overlap and adding them double-counts. All
 totals come from `aggregate*()`, which applies the platform's data-origin priority. `read()`
