@@ -3,6 +3,7 @@ package de.steppicrew.healthconnectview.health
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.metadata.DataOrigin
 import de.steppicrew.healthconnectview.registry.RecordTypeSpec
+import de.steppicrew.healthconnectview.registry.TileSpec
 import java.time.Instant
 import java.time.LocalDate
 
@@ -50,6 +51,9 @@ internal suspend fun resolveOpenTally(
     }
 }
 
+internal fun supportsOpenTally(spec: RecordTypeSpec<*>): Boolean =
+    spec.aggregate != null && !spec.isAveraged && spec.endTime != null && spec.tile.form != TileSpec.Form.SESSIONS
+
 /** [openTally] for [spec] today. Null for averaged types, where a floor means nothing. */
 suspend fun HealthRepository.openTally(
     spec: RecordTypeSpec<*>,
@@ -57,7 +61,7 @@ suspend fun HealthRepository.openTally(
     today: LocalDate = LocalDate.now(),
     now: Instant = Instant.now(),
 ): Double? {
-    if (spec.aggregate == null || spec.isAveraged || spec.endTime == null) return null
+    if (!supportsOpenTally(spec)) return null
     val range = dayInstants(today)
     fun toTally(record: Record) = TallyRecord(
         origin = spec.originOf(record),

@@ -205,7 +205,7 @@ class HealthRepository private constructor(
                 )
             }
             collected += response.records
-            pageToken = response.pageToken
+            pageToken = nextPageToken(pageToken, response.pageToken)
         } while (pageToken != null && collected.size < maxRecords)
         collected.take(maxRecords)
     }
@@ -285,7 +285,7 @@ class HealthRepository private constructor(
                 }
             }
             progress?.afterPage(range, response.records)
-            pageToken = response.pageToken
+            pageToken = nextPageToken(pageToken, response.pageToken)
         } while (pageToken != null)
         kept.toList()
     }
@@ -325,7 +325,7 @@ class HealthRepository private constructor(
             }
             onPage(response.records)
             progress?.afterPage(range, response.records)
-            pageToken = response.pageToken
+            pageToken = nextPageToken(pageToken, response.pageToken)
         } while (pageToken != null)
     }
 
@@ -354,7 +354,7 @@ class HealthRepository private constructor(
                 ),
             )
         }
-        RecordPage(response.records, response.pageToken != null)
+        RecordPage(response.records, hasMorePages(response.pageToken))
     }
 
     internal suspend fun sharedOpenTally(key: Any, read: suspend () -> Double?): Double? =
@@ -866,3 +866,21 @@ internal suspend fun <K, V> batchFetch(
     }
     return out
 }
+
+/**
+ * Normalizes a `ReadRecordsResponse.pageToken` for the next page request.
+ *
+ * Android 14+ (`HealthConnectClientUpsideDownImpl`) maps `-1L` to `null`, whereas Android 13 and
+ * older (`ProtoToReadRecordsResponseKt` against the standalone Health Connect APK) pass through
+ * Protobuf's `""` unset string default. Also guards against a stuck repeated cursor.
+ */
+internal fun nextPageToken(previous: String?, returned: String?): String? =
+    returned?.takeIf { it.isNotEmpty() && it != previous }
+
+/**
+ * Whether `ReadRecordsResponse.pageToken` indicates another page is available.
+ *
+ * Treats `""` (Android 13 and older `ProtoToReadRecordsResponseKt` Protobuf unset string default)
+ * as end-of-stream alongside `null` (Android 14+ `HealthConnectClientUpsideDownImpl` `-1L` mapping).
+ */
+internal fun hasMorePages(returned: String?): Boolean = !returned.isNullOrEmpty()

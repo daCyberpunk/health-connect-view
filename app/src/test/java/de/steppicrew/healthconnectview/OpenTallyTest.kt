@@ -4,9 +4,13 @@ import de.steppicrew.healthconnectview.health.TallyRecord
 import de.steppicrew.healthconnectview.health.atLeast
 import de.steppicrew.healthconnectview.health.openTally
 import de.steppicrew.healthconnectview.health.resolveOpenTally
+import de.steppicrew.healthconnectview.health.supportsOpenTally
+import de.steppicrew.healthconnectview.registry.RecordRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 
@@ -122,5 +126,14 @@ class OpenTallyTest {
         )
         assertEquals(750.0, tally!!, 0.0)
         assertEquals(listOf("writerA"), queriedWriters)
+    }
+
+    @Test
+    fun `supportsOpenTally accepts cumulative interval types and skips sessions and averages`() {
+        assertTrue(supportsOpenTally(RecordRegistry.specOrNull("StepsRecord")!!))
+        assertTrue(supportsOpenTally(RecordRegistry.specOrNull("TotalCaloriesBurnedRecord")!!))
+        assertFalse(supportsOpenTally(RecordRegistry.specOrNull("ExerciseSessionRecord")!!))
+        assertFalse(supportsOpenTally(RecordRegistry.specOrNull("SleepSessionRecord")!!))
+        assertFalse(supportsOpenTally(RecordRegistry.specOrNull("HeartRateRecord")!!))
     }
 }
