@@ -71,6 +71,7 @@ import java.time.Instant
 import de.steppicrew.healthconnectview.health.recordsIn
 import java.time.LocalDate
 import java.time.Period
+import de.steppicrew.healthconnectview.health.rethrowRefusal
 import de.steppicrew.healthconnectview.util.catching
 
 /**
@@ -252,7 +253,7 @@ internal class TileChartLoader(
         val hrv = if (spec.tile.nightlyStatus) {
             catching {
                 repository.hrvWindow(span.startDate(offset, today), span.endDate(offset, today).minusDays(1), origins, onProgress = ::stepPart)
-            }.getOrNull()
+            }.rethrowRefusal().getOrNull()
         } else {
             null
         }
@@ -491,7 +492,7 @@ internal class TileChartLoader(
                     }
                         .flatMap { spec.pointsOf(it) }
                         .sortedBy { it.time }
-                }.getOrDefault(emptyList())
+                }.rethrowRefusal().getOrDefault(emptyList())
             } else {
                 emptyList()
             }
@@ -503,7 +504,7 @@ internal class TileChartLoader(
             val platform = if (buckets != null && spec.tile.cumulativeIntraday) {
                 totalFromBuckets(metric, buckets, span, offset, origins)
             } else {
-                catching { repository.total(metric, span.totalFilter(offset, today), origins) }.getOrNull()
+                catching { repository.total(metric, span.totalFilter(offset, today), origins) }.rethrowRefusal().getOrNull()
             }
             // Only a window reaching into the real today has a tally still growing.
             if (span.endDate(offset, today).isAfter(LocalDate.now())) withOpenTally(spec, metric, span, platform, origins) else platform
@@ -633,7 +634,7 @@ internal class TileChartLoader(
             sessionKind != null -> loadSessions(span, offset, setOf(sessionKind))
 
             span.intradayBucket != null && spec.tile.overlaySessions.isNotEmpty() ->
-                loadSessions(span, offset, spec.tile.overlaySessions)
+                catching { loadSessions(span, offset, spec.tile.overlaySessions) }.getOrDefault(emptyList())
 
             else -> emptyList()
         }
@@ -977,7 +978,7 @@ internal class TileChartLoader(
             .atStartOfDay(dayZone).toInstant()
         val allRecords = catching {
             repository.readForChart(spec.type, span.instantFilter(offset, today, dayZone), origins = origins, progress = progress)
-        }.getOrDefault(emptyList())
+        }.rethrowRefusal().getOrDefault(emptyList())
 
         // Several writers describing the same activity interleave: measured on a real device,
         // three step sources produced 140 cross-writer overlaps in one day, so a series built
@@ -1204,6 +1205,7 @@ internal class TileChartLoader(
             "daily means ${spec.type.simpleName} ${span.name} from $from: $readings records in $pages pages, " +
                 "${System.currentTimeMillis() - readStarted} ms, failed=${read.exceptionOrNull()?.javaClass?.simpleName}",
         )
+        read.rethrowRefusal()
         return inWindow.takeIf { read.isSuccess }
     }
 
