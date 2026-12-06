@@ -5,11 +5,26 @@ import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.HeightRecord
 import androidx.health.connect.client.units.Length
 import de.steppicrew.healthconnectview.health.numericAggregate
+import de.steppicrew.healthconnectview.registry.UnitSystem
+import de.steppicrew.healthconnectview.registry.Units
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Test
 
 /** Each aggregate must come back on the scale its type's records are shown in. */
 class AggregateValueTest {
+    private val before = Units.system
+
+    @Before
+    fun useMetric() {
+        Units.system = UnitSystem.METRIC
+    }
+
+    @After
+    fun restoreUnits() {
+        Units.system = before
+    }
 
     @Test
     fun `distance is in kilometres`() {

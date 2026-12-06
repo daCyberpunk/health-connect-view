@@ -29,9 +29,6 @@ enum class Nutrient(
     /** A mass, from an aggregate or a record, in this nutrient's unit. */
     fun of(mass: Mass): Double = if (milligrams) mass.inMilligrams else mass.inGrams
 
-    /** A mass in kilograms (as returned by [numericAggregate]) in this nutrient's unit. */
-    fun ofKilograms(kg: Double): Double = if (milligrams) kg * 1_000_000.0 else kg * 1_000.0
-
     companion object {
         val metrics: Set<AggregateMetric<*>> = entries.map { it.metric }.toSet()
     }

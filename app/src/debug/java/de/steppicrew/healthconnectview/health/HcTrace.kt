@@ -10,9 +10,28 @@ import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod
 import androidx.health.connect.client.changes.Change
 import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.changes.UpsertionChange
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.BasalMetabolicRateRecord
+import androidx.health.connect.client.records.BloodPressureRecord
+import androidx.health.connect.client.records.CyclingPedalingCadenceRecord
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.FloorsClimbedRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.HeightRecord
+import androidx.health.connect.client.records.HydrationRecord
+import androidx.health.connect.client.records.NutritionRecord
+import androidx.health.connect.client.records.PowerRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.SpeedRecord
+import androidx.health.connect.client.records.StepsCadenceRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.WheelchairPushesRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.time.TimeRangeFilter
 import org.json.JSONArray
@@ -30,6 +49,61 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.reflect.KClass
+
+private object MetricKeys {
+    private val names: Map<AggregateMetric<*>, String> = mapOf(
+        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL to "ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL",
+        BasalMetabolicRateRecord.BASAL_CALORIES_TOTAL to "BasalMetabolicRateRecord.BASAL_CALORIES_TOTAL",
+        BloodPressureRecord.SYSTOLIC_AVG to "BloodPressureRecord.SYSTOLIC_AVG",
+        BloodPressureRecord.SYSTOLIC_MIN to "BloodPressureRecord.SYSTOLIC_MIN",
+        BloodPressureRecord.SYSTOLIC_MAX to "BloodPressureRecord.SYSTOLIC_MAX",
+        BloodPressureRecord.DIASTOLIC_AVG to "BloodPressureRecord.DIASTOLIC_AVG",
+        BloodPressureRecord.DIASTOLIC_MIN to "BloodPressureRecord.DIASTOLIC_MIN",
+        BloodPressureRecord.DIASTOLIC_MAX to "BloodPressureRecord.DIASTOLIC_MAX",
+        CyclingPedalingCadenceRecord.RPM_AVG to "CyclingPedalingCadenceRecord.RPM_AVG",
+        CyclingPedalingCadenceRecord.RPM_MIN to "CyclingPedalingCadenceRecord.RPM_MIN",
+        CyclingPedalingCadenceRecord.RPM_MAX to "CyclingPedalingCadenceRecord.RPM_MAX",
+        DistanceRecord.DISTANCE_TOTAL to "DistanceRecord.DISTANCE_TOTAL",
+        ElevationGainedRecord.ELEVATION_GAINED_TOTAL to "ElevationGainedRecord.ELEVATION_GAINED_TOTAL",
+        ExerciseSessionRecord.EXERCISE_DURATION_TOTAL to "ExerciseSessionRecord.EXERCISE_DURATION_TOTAL",
+        FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL to "FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL",
+        HeartRateRecord.BPM_AVG to "HeartRateRecord.BPM_AVG",
+        HeartRateRecord.BPM_MIN to "HeartRateRecord.BPM_MIN",
+        HeartRateRecord.BPM_MAX to "HeartRateRecord.BPM_MAX",
+        HeightRecord.HEIGHT_AVG to "HeightRecord.HEIGHT_AVG",
+        HydrationRecord.VOLUME_TOTAL to "HydrationRecord.VOLUME_TOTAL",
+        NutritionRecord.ENERGY_TOTAL to "NutritionRecord.ENERGY_TOTAL",
+        NutritionRecord.TOTAL_FAT_TOTAL to "NutritionRecord.TOTAL_FAT_TOTAL",
+        NutritionRecord.SATURATED_FAT_TOTAL to "NutritionRecord.SATURATED_FAT_TOTAL",
+        NutritionRecord.TOTAL_CARBOHYDRATE_TOTAL to "NutritionRecord.TOTAL_CARBOHYDRATE_TOTAL",
+        NutritionRecord.SUGAR_TOTAL to "NutritionRecord.SUGAR_TOTAL",
+        NutritionRecord.DIETARY_FIBER_TOTAL to "NutritionRecord.DIETARY_FIBER_TOTAL",
+        NutritionRecord.PROTEIN_TOTAL to "NutritionRecord.PROTEIN_TOTAL",
+        NutritionRecord.SODIUM_TOTAL to "NutritionRecord.SODIUM_TOTAL",
+        NutritionRecord.CAFFEINE_TOTAL to "NutritionRecord.CAFFEINE_TOTAL",
+        PowerRecord.POWER_AVG to "PowerRecord.POWER_AVG",
+        PowerRecord.POWER_MIN to "PowerRecord.POWER_MIN",
+        PowerRecord.POWER_MAX to "PowerRecord.POWER_MAX",
+        RestingHeartRateRecord.BPM_AVG to "RestingHeartRateRecord.BPM_AVG",
+        RestingHeartRateRecord.BPM_MIN to "RestingHeartRateRecord.BPM_MIN",
+        RestingHeartRateRecord.BPM_MAX to "RestingHeartRateRecord.BPM_MAX",
+        SleepSessionRecord.SLEEP_DURATION_TOTAL to "SleepSessionRecord.SLEEP_DURATION_TOTAL",
+        SpeedRecord.SPEED_AVG to "SpeedRecord.SPEED_AVG",
+        SpeedRecord.SPEED_MIN to "SpeedRecord.SPEED_MIN",
+        SpeedRecord.SPEED_MAX to "SpeedRecord.SPEED_MAX",
+        StepsRecord.COUNT_TOTAL to "StepsRecord.COUNT_TOTAL",
+        StepsCadenceRecord.RATE_AVG to "StepsCadenceRecord.RATE_AVG",
+        StepsCadenceRecord.RATE_MIN to "StepsCadenceRecord.RATE_MIN",
+        StepsCadenceRecord.RATE_MAX to "StepsCadenceRecord.RATE_MAX",
+        TotalCaloriesBurnedRecord.ENERGY_TOTAL to "TotalCaloriesBurnedRecord.ENERGY_TOTAL",
+        WeightRecord.WEIGHT_AVG to "WeightRecord.WEIGHT_AVG",
+        WeightRecord.WEIGHT_MIN to "WeightRecord.WEIGHT_MIN",
+        WeightRecord.WEIGHT_MAX to "WeightRecord.WEIGHT_MAX",
+        WheelchairPushesRecord.COUNT_TOTAL to "WheelchairPushesRecord.COUNT_TOTAL",
+    )
+
+    fun keyOf(metric: AggregateMetric<*>): String = names[metric] ?: metric.toString()
+}
 
 /**
  * Debug-only Health Connect IPC & cache tracer.
