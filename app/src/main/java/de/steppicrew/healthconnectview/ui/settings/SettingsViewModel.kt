@@ -17,7 +17,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.steppicrew.healthconnectview.health.ReadPolicy
 import de.steppicrew.healthconnectview.health.HealthRepository
+import de.steppicrew.healthconnectview.health.CalorieTargetRule
+import de.steppicrew.healthconnectview.health.MacroInput
 import de.steppicrew.healthconnectview.health.MaxRule
+import de.steppicrew.healthconnectview.health.ReferenceSex
 import de.steppicrew.healthconnectview.health.observedMaxHeartRate
 import de.steppicrew.healthconnectview.settings.Settings
 import de.steppicrew.healthconnectview.dashboard.SourceStore
@@ -185,6 +188,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setBirthYear(year: Int?) {
         viewModelScope.launch { store.setBirthYear(year) }
+    }
+
+    fun setReferenceSex(sex: ReferenceSex) {
+        viewModelScope.launch { store.setReferenceSex(sex) }
+    }
+
+    fun setNutritionTargets(
+        rule: CalorieTargetRule,
+        manualKcal: Int,
+        offsetKcal: Int,
+        protein: MacroInput,
+        carbs: MacroInput,
+        fat: MacroInput,
+    ) {
+        viewModelScope.launch {
+            store.setNutritionTargets(rule, manualKcal, offsetKcal, protein, carbs, fat)
+        }
     }
 
     fun setGlucose(glucose: GlucoseChoice) {
