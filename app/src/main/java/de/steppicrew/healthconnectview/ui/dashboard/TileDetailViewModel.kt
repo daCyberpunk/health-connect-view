@@ -44,6 +44,12 @@ import de.steppicrew.healthconnectview.health.dayPartWindow
 import de.steppicrew.healthconnectview.health.splitByDayPart
 import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.NutritionRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.units.Mass
+import de.steppicrew.healthconnectview.health.CalorieTargetRule
+import de.steppicrew.healthconnectview.health.NutritionDefaults
+import de.steppicrew.healthconnectview.health.resolveDailyCalorieTargets
+import de.steppicrew.healthconnectview.settings.SettingsStore
 import de.steppicrew.healthconnectview.health.HealthRepository
 import de.steppicrew.healthconnectview.health.Span
 import de.steppicrew.healthconnectview.registry.RecordRegistry
@@ -151,6 +157,7 @@ class TileDetailViewModel(
     private var repository = base
     private val sourceStore = SourceStore(application)
     private val dashboardStore = DashboardStore(application)
+    private val settingsStore = SettingsStore(application)
 
     private val _state = MutableStateFlow<UiState<TileDetailData>>(UiState.Loading)
     val state: StateFlow<UiState<TileDetailData>> = _state.asStateFlow()
@@ -918,27 +925,89 @@ class TileDetailViewModel(
             null
         }
 
-        // One request for every nutrient, a bucket per day: the deduplicated totals, and the
-        // days each was recorded on for its mean. Never summed from the records, which overlap
-        // where two apps log the same meal.
+        // Nutrients beyond energy, batched across all 40 mass metrics via PastDays.daily.
+        // Multi-day windows exclude today's unfinished day so partial logs don't skew averages.
+        val today = LocalDate.now()
         val nutrientsRead = if (spec.type == NutritionRecord::class) {
             async {
                 catching {
-                    val first = Nutrient.entries.first()
-                    repository.bucketedTotals(
-                        first.metric,
-                        span.localFilter(offset, shownEnd),
-                        Period.ofDays(1),
-                        origins,
-                        also = Nutrient.metrics - first.metric,
-                    ).map { bucket ->
-                        Nutrient.entries.mapNotNull { nutrient ->
-                            bucket.result[nutrient.metric]?.let { nutrient to nutrient.of(it) }
-                        }.toMap()
-                    }.let(::nutrientTotals)
+                    val filter = span.localFilter(offset, shownEnd)
+                    val batches = Nutrient.entries.chunked(12)
+                    val perDayByNutrient = mutableMapOf<LocalDate, MutableMap<Nutrient, Double>>()
+                    for (batch in batches) {
+                        val first = batch.first()
+                        val buckets = repository.bucketedTotals(
+                            first.metric,
+                            filter,
+                            Period.ofDays(1),
+                            origins,
+                            also = batch.drop(1).map { it.metric }.toSet(),
+                        )
+                        for (bucket in buckets) {
+                            val date = bucket.startTime.toLocalDate()
+                            if (span != Span.DAY && date >= today) continue
+                            val dayMap = perDayByNutrient.getOrPut(date) { mutableMapOf() }
+                            for (nutrient in batch) {
+                                val mass = bucket.result[nutrient.metric] ?: continue
+                                val v = nutrient.of(mass)
+                                if (v > 0.0) dayMap[nutrient] = v
+                            }
+                        }
+                    }
+                    perDayByNutrient.values.toList().let(::nutrientTotals)
                 }.onFailure {
                     if (it.isRefusal()) secondaryRefused.set(true)
                 }.getOrDefault(emptyList())
+            }
+        } else {
+            null
+        }
+        val nutritionCaloriesTargetRead = if (spec.type == NutritionRecord::class) {
+            async {
+                catching {
+                    val s = settingsStore.settings.first()
+                    val manual = s.calorieTargetManualKcal.toDouble()
+                    if (s.calorieTargetRule == CalorieTargetRule.MANUAL) {
+                        manual
+                    } else {
+                        val burnedSpec = RecordRegistry.specOrNull("TotalCaloriesBurnedRecord")
+                        val granted = repository.grantedPermissions()
+                        if (burnedSpec == null || burnedSpec.permission !in granted) {
+                            manual
+                        } else {
+                            val startDate = span.localFilter(offset, shownEnd).localStartTime?.toLocalDate() ?: shownEnd
+                            val windowDates = generateSequence(startDate) { it.plusDays(1) }
+                                .takeWhile { !it.isAfter(shownEnd) }
+                                .toList()
+                            val lookbackStart = startDate.minusDays(14)
+                            val burnedBuckets = repository.bucketedTotals(
+                                TotalCaloriesBurnedRecord.ENERGY_TOTAL,
+                                androidx.health.connect.client.time.TimeRangeFilter.between(
+                                    lookbackStart.atStartOfDay(),
+                                    shownEnd.plusDays(1).atStartOfDay(),
+                                ),
+                                Period.ofDays(1),
+                                emptySet(),
+                            )
+                            val burnedByDay = burnedBuckets.mapNotNull { b ->
+                                val e = b.result[TotalCaloriesBurnedRecord.ENERGY_TOTAL] ?: return@mapNotNull null
+                                val kcal = de.steppicrew.healthconnectview.health.numericAggregate(e, TotalCaloriesBurnedRecord.ENERGY_TOTAL) ?: return@mapNotNull null
+                                b.startTime.toLocalDate() to kcal
+                            }.toMap()
+                            val resolved = resolveDailyCalorieTargets(
+                                dates = windowDates,
+                                rule = CalorieTargetRule.BURNED_ENERGY,
+                                manualKcal = manual,
+                                offsetKcal = s.calorieTargetOffsetKcal,
+                                burnedByDay = burnedByDay,
+                                today = today,
+                            )
+                            val completedDates = if (span != Span.DAY) windowDates.filter { it < today } else windowDates
+                            val sample = completedDates.ifEmpty { windowDates }
+                            sample.mapNotNull { resolved[it] }.average().takeIf { !it.isNaN() } ?: manual
+                        }
+                    }
+                }.getOrDefault(NutritionDefaults.DEFAULT_CALORIES_KCAL)
             }
         } else {
             null
@@ -987,6 +1056,9 @@ class TileDetailViewModel(
             contributingApps = contributors,
             dayParts = dayPartsRead?.await()?.takeIf { it.morning != null || it.evening != null },
             nutrients = nutrientsRead?.await().orEmpty(),
+            nutrientCaloriesTarget = nutritionCaloriesTargetRead?.await(),
+            isDay = span == Span.DAY,
+            isTodayInProgress = span == Span.DAY && shownEnd >= LocalDate.now(),
             listPending = false,
         )
         // The list is on screen before the extras: a streak reaching back a year took 12.5 s

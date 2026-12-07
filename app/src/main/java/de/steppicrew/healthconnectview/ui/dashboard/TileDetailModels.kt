@@ -131,6 +131,12 @@ data class TileDetailData(
     val dayParts: DayPartSplit? = null,
     /** Nutrition only: the window's nutrients beyond energy; empty where none was recorded. */
     val nutrients: List<NutrientTotal> = emptyList(),
+    /** Nutrition only: daily calorie target in memory for target comparison (manual or burned). */
+    val nutrientCaloriesTarget: Double? = null,
+    /** True when the detail window is a single day, for "left / over" target formatting. */
+    val isDay: Boolean = false,
+    /** True when the detail window is today (in progress), so unfinished-day targets don't warn. */
+    val isTodayInProgress: Boolean = false,
     /**
      * True while the record list and the source picker are still being read. The chart is
      * shown first and these follow; see `loadData`.
