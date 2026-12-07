@@ -947,7 +947,6 @@
         <item quantity="one">%1$s on %2$d day</item>
         <item quantity="other">%1$s on %2$d days</item>
     </plurals>
-    <string name="nutrients_note">Totals from Health Connect, with duplicates across apps removed. The mean counts only the days the nutrient was recorded on; a day without an entry does not count as zero.</string>
 
     <!-- Workout segments, as Health Connect names their kinds -->
     <string name="session_segments">Segments</string>
@@ -1062,4 +1061,72 @@
     <string name="active_max_data_alone">The limits come from %1$s bpm, the highest heart rate in your data. If you rarely go all out, your real maximum is higher and too many minutes count. Enter your year of birth or your maximum in Settings.</string>
     <string name="active_workout_days">A dot marks a day with a workout; tap its bar to see the workouts.</string>
     <string name="active_counted">From the heart rate %1$s recorded, which covers %2$s of these days. Outside a workout a minute counts only where steps or distance were recorded near it.</string>
+    <string name="unit_ug" translatable="false">µg</string>
+    <string name="settings_nutrition_mode_percent" translatable="false">%</string>
+    <string name="nutrient_monounsaturated_fat">Monounsaturated fat</string>
+    <string name="nutrient_polyunsaturated_fat">Polyunsaturated fat</string>
+    <string name="nutrient_unsaturated_fat">Unsaturated fat</string>
+    <string name="nutrient_trans_fat">Trans fat</string>
+    <string name="nutrient_cholesterol">Cholesterol</string>
+    <string name="nutrient_potassium">Potassium</string>
+    <string name="nutrient_calcium">Calcium</string>
+    <string name="nutrient_magnesium">Magnesium</string>
+    <string name="nutrient_iron">Iron</string>
+    <string name="nutrient_zinc">Zinc</string>
+    <string name="nutrient_phosphorus">Phosphorus</string>
+    <string name="nutrient_chloride">Chloride</string>
+    <string name="nutrient_iodine">Iodine</string>
+    <string name="nutrient_selenium">Selenium</string>
+    <string name="nutrient_copper">Copper</string>
+    <string name="nutrient_manganese">Manganese</string>
+    <string name="nutrient_chromium">Chromium</string>
+    <string name="nutrient_molybdenum">Molybdenum</string>
+    <string name="nutrient_vitamin_a">Vitamin A</string>
+    <string name="nutrient_vitamin_c">Vitamin C</string>
+    <string name="nutrient_vitamin_d">Vitamin D</string>
+    <string name="nutrient_vitamin_e">Vitamin E</string>
+    <string name="nutrient_vitamin_k">Vitamin K</string>
+    <string name="nutrient_thiamin">Thiamin (B1)</string>
+    <string name="nutrient_riboflavin">Riboflavin (B2)</string>
+    <string name="nutrient_niacin">Niacin (B3)</string>
+    <string name="nutrient_pantothenic_acid">Pantothenic acid (B5)</string>
+    <string name="nutrient_vitamin_b6">Vitamin B6</string>
+    <string name="nutrient_biotin">Biotin (B7)</string>
+    <string name="nutrient_folate">Folate (B9)</string>
+    <string name="nutrient_folic_acid">Folic acid</string>
+    <string name="nutrient_vitamin_b12">Vitamin B12</string>
+    <string name="nutrients_filter">Filter nutrients</string>
+    <string name="nutrients_filter_title">Shown nutrients</string>
+    <string name="nutrients_group_macros">Macronutrients</string>
+    <string name="nutrients_group_fats">Fats &amp; cholesterol</string>
+    <string name="nutrients_group_vitamins">Vitamins</string>
+    <string name="nutrients_group_minerals">Minerals</string>
+    <string name="nutrients_group_other">Other</string>
+    <string name="nutrients_preset_macros">Macros only</string>
+    <string name="nutrients_preset_all">All</string>
+    <string name="nutrients_hide_zero">Hide unrecorded (0)</string>
+    <string name="nutrients_target_of">%1$s / %2$s</string>
+    <string name="nutrients_target_max">max %1$s</string>
+    <string name="nutrients_remaining">%1$s left</string>
+    <string name="nutrients_over">%1$s over</string>
+    <string name="nutrients_target_percent">%1$d%%</string>
+    <string name="nutrients_who_reference">WHO reference</string>
+    <string name="nutrients_note_targets">Totals from Health Connect, with duplicates across apps removed. Multi-day means cover completed days on which the nutrient was recorded. Targets use your settings and WHO reference values; packaged-food entries often leave micronutrients unlogged.</string>
+    <string name="settings_sex">Sex (WHO reference)</string>
+    <string name="settings_sex_body">Used locally to select WHO micronutrient reference intakes. Not stored as health data.</string>
+    <string name="settings_sex_unspecified">Not set (general adult)</string>
+    <string name="settings_sex_female">Female</string>
+    <string name="settings_sex_male">Male</string>
+    <string name="settings_nutrition_targets">Nutrition targets</string>
+    <string name="settings_nutrition_calories_manual">Fixed daily target</string>
+    <string name="settings_nutrition_calories_burned">Daily calories burned</string>
+    <string name="settings_nutrition_calories_kcal">Daily target (kcal)</string>
+    <string name="settings_nutrition_calories_offset">Adjustment (kcal, e.g. -300)</string>
+    <string name="settings_nutrition_macros">Macro targets</string>
+    <string name="settings_nutrition_warn_pct">Percentages must sum to 100%% (currently %1$d%%).</string>
+    <string name="settings_nutrition_warn_exceeds">Fixed grams (%1$s kcal) exceed your %2$s kcal target. Remaining macros are set to 0 g; lower gram targets or raise calories.</string>
+    <string name="settings_nutrition_warn_mismatch">Macro grams total %1$s kcal vs. your %2$s kcal target. Adjust grams or calories if unintended.</string>
+    <string name="settings_nutrition_preview">Target: %1$s P · %2$s C · %3$s F</string>
+    <string name="tile_options_nutrients">Nutrients on tile</string>
+    <string name="tile_options_nutrients_limit">Select up to %1$s nutrients.</string>
 </resources>
