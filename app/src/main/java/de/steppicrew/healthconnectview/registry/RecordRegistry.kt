@@ -634,9 +634,10 @@ object RecordRegistry {
                     Nutrient.entries.mapNotNull { nutrient ->
                         nutrient.ofRecord(meal)?.let { mass ->
                             val value = nutrient.of(mass)
+                            if (value <= 0.0) return@mapNotNull null
                             Field(
                                 nutrient.labelRes,
-                                Formatting.number(value, if (value < 10) 1 else 0) + if (nutrient.milligrams) "${Formatting.UNIT_SPACE}mg" else "${Formatting.UNIT_SPACE}g",
+                                Formatting.number(value, if (value < 10) 1 else 0) + Formatting.UNIT_SPACE + nutrient.unit.symbol,
                             )
                         }
                     }
