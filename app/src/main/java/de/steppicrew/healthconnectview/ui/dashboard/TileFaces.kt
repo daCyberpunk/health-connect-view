@@ -36,7 +36,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import kotlin.math.roundToInt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -110,6 +112,8 @@ internal fun TileBody(
         data.bodyWindow != null && !data.loading -> BodyCurves(data, data.bodyReadings.orEmpty(), data.bodyWindow)
 
         !data.bodyReadings.isNullOrEmpty() && !data.loading -> BodyFace(data, data.bodyReadings, large)
+
+        data.nutrientProgress.isNotEmpty() && !data.loading -> NutrientsFace(data, data.nutrientProgress, large)
 
         data.heatmap != null && data.tile.face == TileFace.CALENDAR -> TileCalendar(data, data.heatmap)
 
@@ -242,6 +246,45 @@ private fun BodyCurves(data: TileData, parts: List<BodyReading>, window: ClosedR
                     )
                 }
                 PartCurve(row.curve, window, Modifier.fillMaxWidth().weight(1f).padding(vertical = 2.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun NutrientsFace(data: TileData, items: List<TileNutrientProgress>, large: Boolean) {
+    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { TileValue(data, large) }
+        Column(Modifier.weight(BODY_PARTS_WEIGHT), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items.forEach { item ->
+                val unit = stringResource(item.nutrient.unit.labelRes)
+                val actualText = Formatting.number(item.actual, if (item.actual < 10) 1 else 0)
+                val targetText = item.target.roundToInt().toString()
+                val over = item.isUpperLimit && item.actual > item.target
+                val fraction = if (item.target > 0.0) (item.actual / item.target).toFloat().coerceIn(0f, 1f) else 0f
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(item.nutrient.labelRes),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "$actualText/$targetText $unit",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        color = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                    )
+                }
             }
         }
     }

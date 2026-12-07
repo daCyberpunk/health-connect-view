@@ -12,7 +12,17 @@ import de.steppicrew.healthconnectview.health.calendarHeadline
 import de.steppicrew.healthconnectview.health.readHeatmap
 import de.steppicrew.healthconnectview.health.hrvWindow
 import de.steppicrew.healthconnectview.health.recordsIn
+import de.steppicrew.healthconnectview.dashboard.NUTRITION_TYPE
 import de.steppicrew.healthconnectview.dashboard.WEIGHT_TYPE
+import de.steppicrew.healthconnectview.health.CalorieTargetRule
+import de.steppicrew.healthconnectview.health.Nutrient
+import de.steppicrew.healthconnectview.health.NutrientTarget
+import de.steppicrew.healthconnectview.health.TargetKind
+import de.steppicrew.healthconnectview.health.nutrientTotals
+import de.steppicrew.healthconnectview.health.resolveDailyCalorieTargets
+import de.steppicrew.healthconnectview.health.whoTargetFor
+import kotlinx.coroutines.flow.first
+import java.time.Period
 import de.steppicrew.healthconnectview.billing.Feature
 import de.steppicrew.healthconnectview.billing.AppEntitlements
 import de.steppicrew.healthconnectview.dashboard.TileColor
@@ -329,8 +339,9 @@ class DashboardViewModel(
         companion: String? = null,
         calendarYear: Boolean = false,
         mean: Boolean = false,
+        nutrients: List<String> = emptyList(),
     ) {
-        config = config.withOptions(id, span, face, companion, calendarYear, mean)
+        config = config.withOptions(id, span, face, companion, calendarYear, mean, nutrients)
         viewModelScope.launch { store.save(config) }
         reload()
     }
@@ -1138,6 +1149,7 @@ class DashboardViewModel(
             }.toMap()
             return day.copy(bodyReadings = readings, bodyCurves = curves, bodyWindow = start..end, shownSpan = tile.span)
         }
+        if (showsNutrients(tile)) return loadNutrients(placeholder, date, dayFilter)
         if (showsCalendar(tile)) return loadCalendar(placeholder, date, historyGranted)
         if (!showsWindow(tile)) return loadDay(placeholder, date, dayFilter)
 
@@ -1248,6 +1260,123 @@ class DashboardViewModel(
             tile.isLarge &&
             tile.face == TileFace.BODY &&
             tile.typeName == WEIGHT_TYPE
+
+    private fun showsNutrients(tile: Tile): Boolean =
+        AppEntitlements.current.pro.value.allows(Feature.TILE_SIZES) &&
+            tile.isLarge &&
+            tile.face == TileFace.NUTRIENTS &&
+            tile.typeName == NUTRITION_TYPE
+
+    private suspend fun loadNutrients(placeholder: TileData, date: LocalDate, dayFilter: TimeRangeFilter): TileData {
+        val tile = placeholder.tile
+        val base = if (tile.span == Span.DAY) {
+            loadDay(placeholder, date, dayFilter)
+        } else {
+            loadDay(placeholder, date, dayFilter).copy(shownSpan = tile.span)
+        }
+        val maxItems = if (tile.height > 1) 6 else 3
+        val selected = (tile.nutrients.ifEmpty { Nutrient.DEFAULT_TILE_KEYS })
+            .mapNotNull(Nutrient::byNameOrNull)
+            .take(maxItems)
+        if (selected.isEmpty()) return base
+
+        val today = LocalDate.now()
+        val startDate = when (tile.span) {
+            Span.DAY -> date
+            Span.WEEK -> date.minusDays(6)
+            Span.MONTH -> date.minusDays(27)
+            Span.YEAR -> date.minusDays(364)
+        }
+        val filter = TimeRangeFilter.between(startDate.atStartOfDay(), date.plusDays(1).atStartOfDay())
+        val origins = base.source?.let { setOf(androidx.health.connect.client.records.metadata.DataOrigin(it)) }.orEmpty()
+        val totals = try {
+            val first = selected.first()
+            val buckets = repository.bucketedTotals(
+                first.metric,
+                filter,
+                Period.ofDays(1),
+                origins,
+                also = selected.drop(1).map { it.metric }.toSet(),
+            )
+            val perDay = buckets.mapNotNull { bucket ->
+                val d = bucket.startTime.toLocalDate()
+                if (tile.span != Span.DAY && d >= today) return@mapNotNull null
+                selected.mapNotNull { nutrient ->
+                    val mass = bucket.result[nutrient.metric] ?: return@mapNotNull null
+                    val v = nutrient.of(mass)
+                    if (v > 0.0) nutrient to v else null
+                }.toMap()
+            }
+            nutrientTotals(perDay).associateBy { it.nutrient }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyMap()
+        }
+
+        val s = settingsStore.settings.first()
+        val manualKcal = s.calorieTargetManualKcal.toDouble()
+        val caloriesTarget = if (s.calorieTargetRule == CalorieTargetRule.BURNED_ENERGY) {
+            try {
+                val burnedSpec = RecordRegistry.specOrNull("TotalCaloriesBurnedRecord")
+                if (burnedSpec != null && burnedSpec.permission in repository.grantedPermissions()) {
+                    val burnedBuckets = repository.bucketedTotals(
+                        androidx.health.connect.client.records.TotalCaloriesBurnedRecord.ENERGY_TOTAL,
+                        TimeRangeFilter.between(startDate.minusDays(14).atStartOfDay(), date.plusDays(1).atStartOfDay()),
+                        Period.ofDays(1),
+                        emptySet(),
+                    )
+                    val burnedByDay = burnedBuckets.mapNotNull { b ->
+                        val e = b.result[androidx.health.connect.client.records.TotalCaloriesBurnedRecord.ENERGY_TOTAL] ?: return@mapNotNull null
+                        val kcal = de.steppicrew.healthconnectview.health.numericAggregate(
+                            e,
+                            androidx.health.connect.client.records.TotalCaloriesBurnedRecord.ENERGY_TOTAL,
+                        ) ?: return@mapNotNull null
+                        b.startTime.toLocalDate() to kcal
+                    }.toMap()
+                    val windowDates = generateSequence(startDate) { it.plusDays(1) }
+                        .takeWhile { !it.isAfter(date) }
+                        .toList()
+                    val resolved = resolveDailyCalorieTargets(
+                        dates = windowDates,
+                        rule = CalorieTargetRule.BURNED_ENERGY,
+                        manualKcal = manualKcal,
+                        offsetKcal = s.calorieTargetOffsetKcal,
+                        burnedByDay = burnedByDay,
+                        today = today,
+                    )
+                    val completed = if (tile.span != Span.DAY) windowDates.filter { it < today } else windowDates
+                    (completed.ifEmpty { windowDates }).mapNotNull { resolved[it] }.average().takeIf { !it.isNaN() } ?: manualKcal
+                } else {
+                    manualKcal
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                manualKcal
+            }
+        } else {
+            manualKcal
+        }
+
+        val macros = s.macroTargets(caloriesTarget)
+        val progress = selected.mapNotNull { nutrient ->
+            val actual = totals[nutrient]?.let { if (it.days > 1) it.perDay else it.total } ?: 0.0
+            val target = when (nutrient) {
+                Nutrient.PROTEIN -> NutrientTarget(macros.proteinGrams)
+                Nutrient.CARBOHYDRATE -> NutrientTarget(macros.carbGrams)
+                Nutrient.FAT -> NutrientTarget(macros.fatGrams)
+                else -> whoTargetFor(nutrient.name, caloriesTarget, s.referenceSex, s.birthYear)
+            } ?: return@mapNotNull null
+            TileNutrientProgress(
+                nutrient = nutrient,
+                actual = actual,
+                target = target.amount,
+                isUpperLimit = target.kind == TargetKind.UPPER_LIMIT,
+            )
+        }
+        return base.copy(nutrientProgress = progress)
+    }
 
     /**
      * The body face's parts: each type's latest reading up to and including [date], from all

@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import de.steppicrew.healthconnectview.R
+import de.steppicrew.healthconnectview.health.Nutrient
 import de.steppicrew.healthconnectview.registry.RecordRegistry
 import de.steppicrew.healthconnectview.ui.components.SessionLine
 import de.steppicrew.healthconnectview.dashboard.TileFace
@@ -40,7 +43,7 @@ fun TileOptionsDialog(
      * The window, the face, the second curve, whether a calendar covers the calendar year, and
      * whether the chart draws its mean.
      */
-    onSave: (Span, TileFace, String?, Boolean, Boolean) -> Unit,
+    onSave: (Span, TileFace, String?, Boolean, Boolean, List<String>) -> Unit,
     /** The curves the type may draw beside its own, by type name; none offers no choice. */
     companions: List<String> = emptyList(),
     currentCompanion: String? = null,
@@ -52,18 +55,27 @@ fun TileOptionsDialog(
     /** Whether the type may draw its window's mean; see [offersMean]. */
     meanOffered: Boolean = false,
     currentMean: Boolean = false,
+    nutrientsOffered: Boolean = false,
+    maxNutrients: Int = 3,
+    currentNutrients: List<String> = emptyList(),
 ) {
     var span by remember { mutableStateOf(currentSpan) }
     var calendarYear by remember { mutableStateOf(currentCalendarYear) }
     var face by remember { mutableStateOf(currentFace) }
     var companion by remember { mutableStateOf(currentCompanion) }
     var mean by remember { mutableStateOf(currentMean) }
+    var nutrients by remember {
+        mutableStateOf(currentNutrients.ifEmpty { Nutrient.DEFAULT_TILE_KEYS }.take(maxNutrients))
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.tile_options_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(displayName)
                 // A calendar is always a year: the choice is which one.
                 if (face == TileFace.CALENDAR) {
@@ -139,7 +151,7 @@ fun TileOptionsDialog(
                     }
                 }
                 // A line on the chart, so only where a chart is drawn.
-                if (meanOffered && face != TileFace.VALUE && face != TileFace.CALENDAR) {
+                if (meanOffered && face != TileFace.VALUE && face != TileFace.CALENDAR && face != TileFace.NUTRIENTS) {
                     FilterChip(
                         selected = mean,
                         onClick = { mean = !mean },
@@ -147,12 +159,37 @@ fun TileOptionsDialog(
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
+                if (nutrientsOffered && face == TileFace.NUTRIENTS) {
+                    Text(
+                        text = stringResource(R.string.tile_options_nutrients),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.tile_options_nutrients_limit, maxNutrients.toString()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Nutrient.entries.forEach { nutrient ->
+                            val selected = nutrient.name in nutrients
+                            FilterChip(
+                                selected = selected,
+                                enabled = selected || nutrients.size < maxNutrients,
+                                onClick = {
+                                    nutrients = if (selected) nutrients - nutrient.name else nutrients + nutrient.name
+                                },
+                                label = { Text(stringResource(nutrient.labelRes)) },
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    onSave(if (face == TileFace.CALENDAR) Span.YEAR else span, face, companion, calendarYear, mean)
+                    onSave(if (face == TileFace.CALENDAR) Span.YEAR else span, face, companion, calendarYear, mean, nutrients)
                     onDismiss()
                 },
             ) {
@@ -173,5 +210,6 @@ private fun TileFace.labelRes(): Int = when (this) {
     TileFace.BOTH -> R.string.tile_face_both
     // The catalog's own word for the group, "Körper": no new string to translate.
     TileFace.BODY -> R.string.category_body
+    TileFace.NUTRIENTS -> R.string.nutrients_title
     TileFace.CALENDAR -> R.string.tile_face_calendar
 }

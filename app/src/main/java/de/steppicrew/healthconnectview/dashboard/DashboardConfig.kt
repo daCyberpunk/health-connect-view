@@ -85,14 +85,9 @@ data class Tile(
      * the face, like [span].
      */
     val mean: Boolean = false,
-    /**
-     * The insights tile's own choice of types, by name, in the order shown; empty shows the
-     * week's largest changes first. Someone who follows three numbers keeps them in view
-     * whether they moved or not -- the owner's request, 11.10.2026.
-     *
-     * On the overview tile the types it lists, in order; empty is [OVERVIEW_PICKS].
-     */
     val picks: List<String> = emptyList(),
+    /** Pinned nutrient enum names for [TileFace.NUTRIENTS]; empty defaults to P, C, F. */
+    val nutrients: List<String> = emptyList(),
 ) {
     val spec: RecordTypeSpec<*>? get() = RecordRegistry.specOrNull(typeName)
 
@@ -181,6 +176,7 @@ enum class TileFace {
      * idea, 09.10.2026. Weight tiles only ([facesFor]); a tap opens the body composition screen.
      */
     BODY,
+    NUTRIENTS,
 
     /**
      * The year as a calendar, one shade per day, as under a type's year chart -- the owner's
@@ -196,6 +192,7 @@ fun facesFor(typeName: String): List<TileFace> =
     TileFace.entries.filter { face ->
         when (face) {
             TileFace.BODY -> typeName == WEIGHT_TYPE
+            TileFace.NUTRIENTS -> typeName == NUTRITION_TYPE
             TileFace.CALENDAR -> RecordRegistry.specOrNull(typeName)?.let(::readsHeatmap) == true
             else -> true
         }
@@ -203,6 +200,9 @@ fun facesFor(typeName: String): List<TileFace> =
 
 /** The type whose tile may show the body face. */
 const val WEIGHT_TYPE = "WeightRecord"
+
+/** The type whose tile may show the nutrients face. */
+const val NUTRITION_TYPE = "NutritionRecord"
 
 /**
  * The sizes a tile cycles through, as width to height. No 1x2: a tall narrow tile has room for
@@ -294,9 +294,21 @@ data class DashboardConfig(val tiles: List<Tile> = emptyList()) {
         companion: String? = null,
         calendarYear: Boolean = false,
         mean: Boolean = false,
+        nutrients: List<String> = emptyList(),
     ): DashboardConfig = DashboardConfig(
         tiles.map {
-            if (it.id == id) it.copy(span = span, face = face, companion = companion, calendarYear = calendarYear, mean = mean) else it
+            if (it.id == id) {
+                it.copy(
+                    span = span,
+                    face = face,
+                    companion = companion,
+                    calendarYear = calendarYear,
+                    mean = mean,
+                    nutrients = nutrients,
+                )
+            } else {
+                it
+            }
         },
     )
 
