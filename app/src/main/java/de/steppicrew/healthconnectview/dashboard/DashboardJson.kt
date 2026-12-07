@@ -39,6 +39,7 @@ internal object DashboardJson {
                     if (tile.calendarYear) put(FIELD_CALENDAR_YEAR, true)
                     if (tile.mean) put(FIELD_MEAN, true)
                     if (tile.picks.isNotEmpty()) put(FIELD_PICKS, JSONArray().apply { tile.picks.forEach { put(it) } })
+                    if (tile.nutrients.isNotEmpty()) put(FIELD_NUTRIENTS, JSONArray().apply { tile.nutrients.forEach { put(it) } })
                 },
             )
         }
@@ -85,6 +86,9 @@ internal object DashboardJson {
                 picks = item.optJSONArray(FIELD_PICKS)?.let { stored ->
                     (0 until stored.length()).mapNotNull { stored.optString(it).takeIf { name -> RecordRegistry.specOrNull(name) != null } }.distinct()
                 }.orEmpty(),
+                nutrients = item.optJSONArray(FIELD_NUTRIENTS)?.let { stored ->
+                    (0 until stored.length()).mapNotNull { stored.optString(it).takeIf { n -> de.steppicrew.healthconnectview.health.Nutrient.byNameOrNull(n) != null } }.distinct()
+                }.orEmpty(),
             )
         }
         return DashboardConfig(tiles)
@@ -103,6 +107,7 @@ internal object DashboardJson {
     private const val FIELD_CALENDAR_YEAR = "calendarYear"
     private const val FIELD_MEAN = "mean"
     private const val FIELD_ADAPTIVE_GOAL = "adaptiveGoal"
+    private const val FIELD_NUTRIENTS = "nutrients"
     private const val FIELD_GOAL_FLOOR = "goalFloor"
     private const val FIELD_PICKS = "picks"
 }

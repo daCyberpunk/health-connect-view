@@ -256,8 +256,11 @@ fun DashboardScreen(
             currentCalendarYear = editing.tile.calendarYear,
             meanOffered = offersMean(editing.tile.typeName),
             currentMean = editing.tile.mean,
-            onSave = { span, face, companion, calendarYear, mean ->
-                viewModel.setOptions(editing.tile.id, span, face, companion, calendarYear, mean)
+            nutrientsOffered = editing.tile.typeName == de.steppicrew.healthconnectview.dashboard.NUTRITION_TYPE,
+            maxNutrients = if (editing.tile.height > 1) 6 else 3,
+            currentNutrients = editing.tile.nutrients,
+            onSave = { span, face, companion, calendarYear, mean, nutrients ->
+                viewModel.setOptions(editing.tile.id, span, face, companion, calendarYear, mean, nutrients)
             },
         )
     }

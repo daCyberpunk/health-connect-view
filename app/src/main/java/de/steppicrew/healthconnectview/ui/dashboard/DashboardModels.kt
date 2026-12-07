@@ -10,6 +10,7 @@ import de.steppicrew.healthconnectview.ui.active.ActiveRead
 import de.steppicrew.healthconnectview.health.Availability
 import de.steppicrew.healthconnectview.health.CycleNow
 import de.steppicrew.healthconnectview.health.HealthRepository
+import de.steppicrew.healthconnectview.health.Nutrient
 import de.steppicrew.healthconnectview.health.Trend
 import de.steppicrew.healthconnectview.health.TrendResult
 import de.steppicrew.healthconnectview.health.currentStreak
@@ -136,6 +137,8 @@ data class TileData(
     val heatmap: YearHeatmap? = null,
     /** Whether that year could reach back only 30 days, without the history permission. */
     val heatmapCapped: Boolean = false,
+    /** Selected macro/micro progress items for [TileFace.NUTRIENTS]. */
+    val nutrientProgress: List<TileNutrientProgress> = emptyList(),
 ) {
     /** Everything the day's sessions covered, for the subtitle under a session count. */
     val sessionDuration: Duration get() = sessions.totalDuration()
@@ -299,3 +302,10 @@ internal const val UNUSUAL_SPREADS = 2.0
 
 /** A type the add picker offers, and whether a tile of it is already pinned. */
 data class AddCandidate(val spec: RecordTypeSpec<*>, val pinned: Boolean)
+
+data class TileNutrientProgress(
+    val nutrient: Nutrient,
+    val actual: Double,
+    val target: Double,
+    val isUpperLimit: Boolean,
+)

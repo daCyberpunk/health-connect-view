@@ -2,19 +2,33 @@ package de.steppicrew.healthconnectview.ui.dashboard
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.MilitaryTech
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,6 +38,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import de.steppicrew.healthconnectview.R
 import de.steppicrew.healthconnectview.health.DayPartSplit
+import de.steppicrew.healthconnectview.health.Nutrient
+import de.steppicrew.healthconnectview.health.NutrientGroup
+import de.steppicrew.healthconnectview.health.NutrientTarget
 import de.steppicrew.healthconnectview.health.NutrientTotal
 import de.steppicrew.healthconnectview.health.HealthRepository
 import de.steppicrew.healthconnectview.health.PartAverage
@@ -31,14 +48,18 @@ import de.steppicrew.healthconnectview.health.PersonalRecord
 import de.steppicrew.healthconnectview.health.PressureCategory
 import de.steppicrew.healthconnectview.health.RecordKind
 import de.steppicrew.healthconnectview.health.StreakSummary
+import de.steppicrew.healthconnectview.health.TargetKind
 import de.steppicrew.healthconnectview.health.Trend
 import de.steppicrew.healthconnectview.health.TrendResult
 import de.steppicrew.healthconnectview.health.duration
 import de.steppicrew.healthconnectview.health.labelRes
 import de.steppicrew.healthconnectview.health.pressureCategory
+import de.steppicrew.healthconnectview.health.targetPercent
+import de.steppicrew.healthconnectview.health.whoTargetFor
 import de.steppicrew.healthconnectview.registry.Formatting
 import de.steppicrew.healthconnectview.registry.RecordTypeSpec
 import de.steppicrew.healthconnectview.registry.ValueZones
+import de.steppicrew.healthconnectview.settings.Settings
 import de.steppicrew.healthconnectview.ui.components.DotText
 import de.steppicrew.healthconnectview.ui.components.InfoGroup
 import de.steppicrew.healthconnectview.ui.components.InfoTitle
@@ -256,57 +277,264 @@ internal fun DayPartsSection(split: DayPartSplit) {
 
 /**
  * What the meals of the window held beyond energy: each nutrient's total on a day; over
- * several, its mean per day recorded, with the total beneath. Totals only, no targets: what a day
- * should hold depends on the person. How the figures are made is behind the "i".
+ * several, its mean per completed day recorded, compared against user macro targets and WHO
+ * micronutrient reference intakes.
  */
 @Composable
-internal fun NutrientsSection(nutrients: List<NutrientTotal>) {
+internal fun NutrientsSection(
+    nutrients: List<NutrientTotal>,
+    settings: Settings,
+    caloriesTarget: Double,
+    isDay: Boolean,
+    isTodayInProgress: Boolean,
+    onSaveFilter: (Set<String>, Boolean) -> Unit,
+) {
     val explanation = rememberExplanation("nutrients")
+    var showFilter by remember { mutableStateOf(false) }
+
+    val byNutrient = remember(nutrients) { nutrients.associateBy { it.nutrient } }
+    val macroTargets = remember(settings, caloriesTarget) { settings.macroTargets(caloriesTarget) }
+    val displayed = remember(byNutrient, settings.detailNutrients, settings.hideZeroNutrients) {
+        Nutrient.entries.mapNotNull { nutrient ->
+            if (nutrient.name !in settings.detailNutrients) return@mapNotNull null
+            val existing = byNutrient[nutrient]
+            if (existing != null) {
+                existing
+            } else if (!settings.hideZeroNutrients) {
+                NutrientTotal(nutrient, total = 0.0, days = 0)
+            } else {
+                null
+            }
+        }
+    }
+
     InfoGroup {
-        InfoTitle(stringResource(R.string.nutrients_title), explanation)
-        nutrients.forEach { row ->
-            val unit = stringResource(if (row.nutrient.milligrams) R.string.unit_mg else R.string.unit_g)
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Top) {
-                Text(
-                    text = stringResource(row.nutrient.labelRes),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) {
+                InfoTitle(stringResource(R.string.nutrients_title), explanation)
+            }
+            IconButton(onClick = { showFilter = true }) {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = stringResource(R.string.nutrients_filter),
                 )
-                // Over several days the day's mean leads: four weeks' 1,820 g of fat says little
-                // until it is a day's 65 g. The total follows, with the days it covers.
-                Column(horizontalAlignment = Alignment.End) {
+            }
+        }
+        Text(
+            text = stringResource(R.string.nutrients_who_reference),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        displayed.forEach { row ->
+            val unit = stringResource(row.nutrient.unit.labelRes)
+            val actual = if (row.days > 1) row.perDay else row.total
+            val target = resolveNutrientTarget(row.nutrient, macroTargets, caloriesTarget, settings)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, start = if (row.nutrient.isSubItem) 12.dp else 0.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                     Text(
-                        text = if (row.days > 1) {
-                            stringResource(R.string.nutrient_per_day, nutrientAmount(row.perDay) + Formatting.UNIT_SPACE + unit)
-                        } else {
-                            nutrientAmount(row.total) + Formatting.UNIT_SPACE + unit
-                        },
+                        text = stringResource(row.nutrient.labelRes),
                         style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
                     )
-                    if (row.days > 1) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        val actualText = nutrientAmount(actual) + Formatting.UNIT_SPACE + unit
+                        val headlineText = when {
+                            target != null && target.kind == TargetKind.UPPER_LIMIT -> {
+                                val targetText = nutrientAmount(target.amount) + Formatting.UNIT_SPACE + unit
+                                "$actualText · ${stringResource(R.string.nutrients_target_max, targetText)}"
+                            }
+                            target != null -> {
+                                val targetText = nutrientAmount(target.amount) + Formatting.UNIT_SPACE + unit
+                                stringResource(R.string.nutrients_target_of, actualText, targetText)
+                            }
+                            row.days > 1 -> stringResource(R.string.nutrient_per_day, actualText)
+                            else -> actualText
+                        }
                         Text(
-                            text = pluralStringResource(
+                            text = headlineText,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        val subline = when {
+                            target != null && isDay && !isTodayInProgress -> {
+                                val diff = target.amount - actual
+                                when {
+                                    target.kind == TargetKind.UPPER_LIMIT && diff < 0 ->
+                                        stringResource(R.string.nutrients_over, nutrientAmount(-diff) + Formatting.UNIT_SPACE + unit)
+                                    target.kind == TargetKind.MINIMUM_OR_GOAL && diff > 0 ->
+                                        stringResource(R.string.nutrients_remaining, nutrientAmount(diff) + Formatting.UNIT_SPACE + unit)
+                                    else -> stringResource(R.string.nutrients_target_percent, targetPercent(actual, target.amount))
+                                }
+                            }
+                            target != null -> {
+                                val pct = stringResource(R.string.nutrients_target_percent, targetPercent(actual, target.amount))
+                                if (row.days > 1) {
+                                    val daysText = pluralStringResource(
+                                        R.plurals.nutrients_total_days,
+                                        row.days,
+                                        nutrientAmount(row.total) + Formatting.UNIT_SPACE + unit,
+                                        row.days,
+                                    )
+                                    "$pct · $daysText"
+                                } else {
+                                    pct
+                                }
+                            }
+                            row.days > 1 -> pluralStringResource(
                                 R.plurals.nutrients_total_days,
                                 row.days,
                                 nutrientAmount(row.total) + Formatting.UNIT_SPACE + unit,
                                 row.days,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                            )
+                            else -> null
+                        }
+                        if (subline != null) {
+                            Text(
+                                text = subline,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (target?.kind == TargetKind.UPPER_LIMIT && actual > target.amount) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
                     }
+                }
+                if (target != null && target.amount > 0.0) {
+                    val fraction = (actual / target.amount).toFloat().coerceIn(0f, 1f)
+                    val overLimit = target.kind == TargetKind.UPPER_LIMIT && actual > target.amount
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .height(4.dp),
+                    )
                 }
             }
         }
         if (explanation.expanded == true) {
             Text(
-                text = stringResource(R.string.nutrients_note),
+                text = stringResource(R.string.nutrients_note_targets),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
     }
+
+    if (showFilter) {
+        NutrientFilterDialog(
+            currentSelected = settings.detailNutrients,
+            currentHideZero = settings.hideZeroNutrients,
+            onDismiss = { showFilter = false },
+            onSave = { selected, hideZero ->
+                onSaveFilter(selected, hideZero)
+                showFilter = false
+            },
+        )
+    }
+}
+
+private fun resolveNutrientTarget(
+    nutrient: Nutrient,
+    macroTargets: de.steppicrew.healthconnectview.health.MacroTargetResult,
+    caloriesTarget: Double,
+    settings: Settings,
+): NutrientTarget? = when (nutrient) {
+    Nutrient.PROTEIN -> NutrientTarget(macroTargets.proteinGrams)
+    Nutrient.CARBOHYDRATE -> NutrientTarget(macroTargets.carbGrams)
+    Nutrient.FAT -> NutrientTarget(macroTargets.fatGrams)
+    else -> whoTargetFor(nutrient.name, caloriesTarget, settings.referenceSex, settings.birthYear)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NutrientFilterDialog(
+    currentSelected: Set<String>,
+    currentHideZero: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Set<String>, Boolean) -> Unit,
+) {
+    var selected by remember { mutableStateOf(currentSelected) }
+    var hideZero by remember { mutableStateOf(currentHideZero) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.nutrients_filter_title)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.nutrients_hide_zero),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = hideZero, onCheckedChange = { hideZero = it })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            selected = Nutrient.entries
+                                .filter { it.group == NutrientGroup.MACROS }
+                                .mapTo(mutableSetOf()) { it.name }
+                        },
+                    ) {
+                        Text(stringResource(R.string.nutrients_preset_macros))
+                    }
+                    TextButton(onClick = { selected = Nutrient.DEFAULT_DETAIL_KEYS }) {
+                        Text(stringResource(R.string.nutrients_preset_all))
+                    }
+                }
+                NutrientGroup.entries.forEach { group ->
+                    val items = Nutrient.entries.filter { it.group == group }
+                    Text(
+                        text = stringResource(group.labelRes),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items.forEach { nutrient ->
+                            val isSelected = nutrient.name in selected
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selected = if (isSelected) selected - nutrient.name else selected + nutrient.name
+                                },
+                                label = { Text(stringResource(nutrient.labelRes)) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(selected, hideZero) }) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        },
+    )
 }
 
 /** Whole grams or milligrams, with a decimal below ten, where 2.4 g of salt would read as 2. */

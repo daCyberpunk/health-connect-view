@@ -1,8 +1,17 @@
 package de.steppicrew.healthconnectview.ui.settings
 
 import de.steppicrew.healthconnectview.registry.Formatting
+import de.steppicrew.healthconnectview.health.CalorieTargetRule
+import de.steppicrew.healthconnectview.health.MacroInput
+import de.steppicrew.healthconnectview.health.MacroMode
+import de.steppicrew.healthconnectview.health.MacroWarning
 import de.steppicrew.healthconnectview.health.MaxRule
+import de.steppicrew.healthconnectview.health.NutritionDefaults
+import de.steppicrew.healthconnectview.health.ReferenceSex
 import de.steppicrew.healthconnectview.health.predictedMaxHeartRate
+import de.steppicrew.healthconnectview.health.solveMacroTargets
+import de.steppicrew.healthconnectview.ui.components.parseDecimalInput
+import kotlin.math.roundToInt
 import de.steppicrew.healthconnectview.settings.Settings
 import de.steppicrew.healthconnectview.ui.components.firstLineInset
 import androidx.compose.foundation.selection.selectable
@@ -101,6 +110,8 @@ fun SettingsScreen(
     var confirmRevoke by remember { mutableStateOf(false) }
     var editingMaxHeartRate by remember { mutableStateOf(false) }
     var editingBirthYear by remember { mutableStateOf(false) }
+    var editingReferenceSex by remember { mutableStateOf(false) }
+    var editingNutritionTargets by remember { mutableStateOf(false) }
     val observedMax by viewModel.observedMax.collectAsStateWithLifecycle()
     val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -376,6 +387,42 @@ fun SettingsScreen(
                     },
                 )
             }
+            LinkRow(
+                title = stringResource(R.string.settings_sex),
+                body = stringResource(settings.referenceSex.labelRes),
+                onClick = { editingReferenceSex = true },
+            )
+            if (editingReferenceSex) {
+                ReferenceSexDialog(
+                    current = settings.referenceSex,
+                    onDismiss = { editingReferenceSex = false },
+                    onSave = {
+                        viewModel.setReferenceSex(it)
+                        editingReferenceSex = false
+                    },
+                )
+            }
+            val macroPreview = settings.macroTargets()
+            LinkRow(
+                title = stringResource(R.string.settings_nutrition_targets),
+                body = stringResource(
+                    R.string.settings_nutrition_preview,
+                    "${macroPreview.proteinGrams.roundToInt()} ${stringResource(R.string.unit_g)}",
+                    "${macroPreview.carbGrams.roundToInt()} ${stringResource(R.string.unit_g)}",
+                    "${macroPreview.fatGrams.roundToInt()} ${stringResource(R.string.unit_g)}",
+                ),
+                onClick = { editingNutritionTargets = true },
+            )
+            if (editingNutritionTargets) {
+                NutritionTargetsDialog(
+                    settings = settings,
+                    onDismiss = { editingNutritionTargets = false },
+                    onSave = { rule, manualKcal, offsetKcal, p, c, f ->
+                        viewModel.setNutritionTargets(rule, manualKcal, offsetKcal, p, c, f)
+                        editingNutritionTargets = false
+                    },
+                )
+            }
 
             // Two ways to ask Health Connect less often, for anyone it has started refusing:
             // its quota counts every call, and a dashboard of year goals makes hundreds.
@@ -598,6 +645,288 @@ private fun BirthYearDialog(current: Int?, onDismiss: () -> Unit, onSave: (Int?)
         },
     )
 }
+
+private val ReferenceSex.labelRes: Int
+    get() = when (this) {
+        ReferenceSex.UNSPECIFIED -> R.string.settings_sex_unspecified
+        ReferenceSex.FEMALE -> R.string.settings_sex_female
+        ReferenceSex.MALE -> R.string.settings_sex_male
+    }
+
+@Composable
+private fun ReferenceSexDialog(
+    current: ReferenceSex,
+    onDismiss: () -> Unit,
+    onSave: (ReferenceSex) -> Unit,
+) {
+    var selected by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_sex)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_sex_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+                ReferenceSex.entries.forEach { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectable(
+                                selected = selected == option,
+                                onClick = { selected = option },
+                                role = Role.RadioButton,
+                            )
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        RadioButton(selected = selected == option, onClick = null)
+                        Text(
+                            text = stringResource(option.labelRes),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier
+                                .padding(
+                                    start = 12.dp,
+                                    top = firstLineTextInset(MaterialTheme.typography.bodyLarge, 24.dp),
+                                ),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(selected) }) { Text(stringResource(R.string.action_save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun NutritionTargetsDialog(
+    settings: Settings,
+    onDismiss: () -> Unit,
+    onSave: (CalorieTargetRule, Int, Int, MacroInput, MacroInput, MacroInput) -> Unit,
+) {
+    var rule by remember { mutableStateOf(settings.calorieTargetRule) }
+    var manualText by remember { mutableStateOf(settings.calorieTargetManualKcal.toString()) }
+    var offsetText by remember { mutableStateOf(settings.calorieTargetOffsetKcal.toString()) }
+
+    var proteinMode by remember { mutableStateOf(settings.proteinMode) }
+    var proteinText by remember { mutableStateOf(formatMacroNum(settings.proteinTarget)) }
+    var carbMode by remember { mutableStateOf(settings.carbMode) }
+    var carbText by remember { mutableStateOf(formatMacroNum(settings.carbTarget)) }
+    var fatMode by remember { mutableStateOf(settings.fatMode) }
+    var fatText by remember { mutableStateOf(formatMacroNum(settings.fatTarget)) }
+
+    val manualKcal = manualText.toIntOrNull()?.coerceIn(500, 10_000) ?: settings.calorieTargetManualKcal
+    val offsetKcal = offsetText.toIntOrNull()?.coerceIn(-3_000, 3_000) ?: 0
+    val pInput = MacroInput(proteinMode, parseDecimalInput(proteinText) ?: 0.0)
+    val cInput = MacroInput(carbMode, parseDecimalInput(carbText) ?: 0.0)
+    val fInput = MacroInput(fatMode, parseDecimalInput(fatText) ?: 0.0)
+    val solved = solveMacroTargets(manualKcal.toDouble(), pInput, cInput, fInput)
+    val pctInvalid = MacroWarning.PERCENTAGES_NOT_100 in solved.warnings
+    val pctSum = listOf(pInput, cInput, fInput)
+        .filter { it.mode == MacroMode.PERCENT }
+        .sumOf { it.value }
+        .roundToInt()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_nutrition_targets)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CalorieTargetRule.entries.forEach { option ->
+                    val label = if (option == CalorieTargetRule.MANUAL) {
+                        R.string.settings_nutrition_calories_manual
+                    } else {
+                        R.string.settings_nutrition_calories_burned
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectable(
+                                selected = rule == option,
+                                onClick = { rule = option },
+                                role = Role.RadioButton,
+                            )
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        RadioButton(selected = rule == option, onClick = null)
+                        Text(
+                            text = stringResource(label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .padding(
+                                    start = 8.dp,
+                                    top = firstLineTextInset(MaterialTheme.typography.bodyMedium, 24.dp),
+                                ),
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = manualText,
+                    onValueChange = { manualText = it.filter(Char::isDigit).take(5) },
+                    label = { Text(stringResource(R.string.settings_nutrition_calories_kcal)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (rule == CalorieTargetRule.BURNED_ENERGY) {
+                    OutlinedTextField(
+                        value = offsetText,
+                        onValueChange = { input ->
+                            offsetText = input.filterIndexed { i, ch -> ch.isDigit() || (i == 0 && ch == '-') }.take(5)
+                        },
+                        label = { Text(stringResource(R.string.settings_nutrition_calories_offset)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.settings_nutrition_macros),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                MacroRow(
+                    label = stringResource(R.string.nutrient_protein),
+                    mode = proteinMode,
+                    text = proteinText,
+                    onModeChange = { proteinMode = it },
+                    onTextChange = { proteinText = it },
+                )
+                MacroRow(
+                    label = stringResource(R.string.nutrient_carbohydrate),
+                    mode = carbMode,
+                    text = carbText,
+                    onModeChange = { carbMode = it },
+                    onTextChange = { carbText = it },
+                )
+                MacroRow(
+                    label = stringResource(R.string.nutrient_fat),
+                    mode = fatMode,
+                    text = fatText,
+                    onModeChange = { fatMode = it },
+                    onTextChange = { fatText = it },
+                )
+
+                Text(
+                    text = stringResource(
+                        R.string.settings_nutrition_preview,
+                        "${solved.proteinGrams.roundToInt()} ${stringResource(R.string.unit_g)}",
+                        "${solved.carbGrams.roundToInt()} ${stringResource(R.string.unit_g)}",
+                        "${solved.fatGrams.roundToInt()} ${stringResource(R.string.unit_g)}",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (pctInvalid) {
+                    Text(
+                        text = stringResource(R.string.settings_nutrition_warn_pct, pctSum),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (MacroWarning.GRAMS_EXCEED_CALORIES in solved.warnings) {
+                    Text(
+                        text = stringResource(
+                            R.string.settings_nutrition_warn_exceeds,
+                            Formatting.number(solved.macroCaloriesKcal),
+                            Formatting.number(manualKcal.toDouble()),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (MacroWarning.ALL_GRAMS_CALORIE_MISMATCH in solved.warnings) {
+                    Text(
+                        text = stringResource(
+                            R.string.settings_nutrition_warn_mismatch,
+                            Formatting.number(solved.macroCaloriesKcal),
+                            Formatting.number(manualKcal.toDouble()),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !pctInvalid,
+                onClick = { onSave(rule, manualKcal, offsetKcal, pInput, cInput, fInput) },
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(
+                    onClick = {
+                        rule = CalorieTargetRule.MANUAL
+                        manualText = NutritionDefaults.DEFAULT_CALORIES_KCAL.toInt().toString()
+                        offsetText = "0"
+                        proteinMode = MacroMode.PERCENT
+                        proteinText = formatMacroNum(NutritionDefaults.WHO_PROTEIN_PERCENT)
+                        carbMode = MacroMode.PERCENT
+                        carbText = formatMacroNum(NutritionDefaults.WHO_CARB_PERCENT)
+                        fatMode = MacroMode.PERCENT
+                        fatText = formatMacroNum(NutritionDefaults.WHO_FAT_PERCENT)
+                    },
+                ) {
+                    Text(stringResource(R.string.goal_reset))
+                }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            }
+        },
+    )
+}
+
+@Composable
+private fun MacroRow(
+    label: String,
+    mode: MacroMode,
+    text: String,
+    onModeChange: (MacroMode) -> Unit,
+    onTextChange: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = onTextChange,
+            label = { Text(label) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.weight(1f),
+        )
+        FilterChip(
+            selected = mode == MacroMode.PERCENT,
+            onClick = { onModeChange(MacroMode.PERCENT) },
+            label = { Text(stringResource(R.string.settings_nutrition_mode_percent)) },
+        )
+        FilterChip(
+            selected = mode == MacroMode.GRAMS,
+            onClick = { onModeChange(MacroMode.GRAMS) },
+            label = { Text(stringResource(R.string.unit_g)) },
+        )
+    }
+}
+
+private fun formatMacroNum(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
 
 /** Ages the formula was fitted over, roughly; outside them a year is more likely a typo. */
 private const val OLDEST = 100

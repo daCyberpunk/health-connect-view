@@ -1,6 +1,11 @@
 package de.steppicrew.healthconnectview.settings
 
+import de.steppicrew.healthconnectview.health.CalorieTargetRule
+import de.steppicrew.healthconnectview.health.MacroMode
 import de.steppicrew.healthconnectview.health.MaxRule
+import de.steppicrew.healthconnectview.health.Nutrient
+import de.steppicrew.healthconnectview.health.NutritionDefaults
+import de.steppicrew.healthconnectview.health.ReferenceSex
 import de.steppicrew.healthconnectview.dashboard.DashboardConfig
 import de.steppicrew.healthconnectview.dashboard.DashboardJson
 import org.json.JSONArray
@@ -63,6 +68,18 @@ object SettingsBackupCodec {
                 put(FIELD_MAX_RULE, backup.settings.maxRule.name)
                 backup.settings.maxHeartRate?.let { put(FIELD_MAX_HEART_RATE, it) }
                 backup.settings.birthYear?.let { put(FIELD_BIRTH_YEAR, it) }
+                put(FIELD_REFERENCE_SEX, backup.settings.referenceSex.name)
+                put(FIELD_CALORIE_RULE, backup.settings.calorieTargetRule.name)
+                put(FIELD_CALORIE_MANUAL, backup.settings.calorieTargetManualKcal)
+                put(FIELD_CALORIE_OFFSET, backup.settings.calorieTargetOffsetKcal)
+                put(FIELD_PROTEIN_MODE, backup.settings.proteinMode.name)
+                put(FIELD_PROTEIN_TARGET, backup.settings.proteinTarget)
+                put(FIELD_CARB_MODE, backup.settings.carbMode.name)
+                put(FIELD_CARB_TARGET, backup.settings.carbTarget)
+                put(FIELD_FAT_MODE, backup.settings.fatMode.name)
+                put(FIELD_FAT_TARGET, backup.settings.fatTarget)
+                put(FIELD_DETAIL_NUTRIENTS, JSONArray().apply { backup.settings.detailNutrients.sorted().forEach { put(it) } })
+                put(FIELD_HIDE_ZERO_NUTRIENTS, backup.settings.hideZeroNutrients)
                 put(FIELD_EXPLANATIONS, JSONArray().apply { backup.settings.expandedExplanations.sorted().forEach { put(it) } })
             },
         )
@@ -86,6 +103,7 @@ object SettingsBackupCodec {
         val sources = root.optJSONObject(FIELD_SOURCES)
         val settings = root.optJSONObject(FIELD_SETTINGS)
         val explanations = settings?.optJSONArray(FIELD_EXPLANATIONS)
+        val detailNutrients = settings?.optJSONArray(FIELD_DETAIL_NUTRIENTS)
         return SettingsBackup(
             dashboard = root.optJSONArray(FIELD_DASHBOARD)?.let(DashboardJson::decode)?.sanitised()
                 ?: DashboardConfig.DEFAULT,
@@ -119,6 +137,36 @@ object SettingsBackupCodec {
                     ?.optInt(FIELD_MAX_HEART_RATE)?.takeIf { it > 0 },
                 birthYear = settings?.takeIf { it.has(FIELD_BIRTH_YEAR) }
                     ?.optInt(FIELD_BIRTH_YEAR)?.takeIf { it > 0 },
+                referenceSex = settings?.optString(FIELD_REFERENCE_SEX)
+                    ?.let { catching { ReferenceSex.valueOf(it) }.getOrNull() }
+                    ?: ReferenceSex.UNSPECIFIED,
+                calorieTargetRule = settings?.optString(FIELD_CALORIE_RULE)
+                    ?.let { catching { CalorieTargetRule.valueOf(it) }.getOrNull() }
+                    ?: CalorieTargetRule.MANUAL,
+                calorieTargetManualKcal = settings?.takeIf { it.has(FIELD_CALORIE_MANUAL) }
+                    ?.optInt(FIELD_CALORIE_MANUAL)?.takeIf { it >= 0 }
+                    ?: NutritionDefaults.DEFAULT_CALORIES_KCAL.toInt(),
+                calorieTargetOffsetKcal = settings?.optInt(FIELD_CALORIE_OFFSET, 0) ?: 0,
+                proteinMode = settings?.optString(FIELD_PROTEIN_MODE)
+                    ?.let { catching { MacroMode.valueOf(it) }.getOrNull() }
+                    ?: MacroMode.PERCENT,
+                proteinTarget = settings?.optDouble(FIELD_PROTEIN_TARGET, NutritionDefaults.WHO_PROTEIN_PERCENT)
+                    ?.takeIf { !it.isNaN() } ?: NutritionDefaults.WHO_PROTEIN_PERCENT,
+                carbMode = settings?.optString(FIELD_CARB_MODE)
+                    ?.let { catching { MacroMode.valueOf(it) }.getOrNull() }
+                    ?: MacroMode.PERCENT,
+                carbTarget = settings?.optDouble(FIELD_CARB_TARGET, NutritionDefaults.WHO_CARB_PERCENT)
+                    ?.takeIf { !it.isNaN() } ?: NutritionDefaults.WHO_CARB_PERCENT,
+                fatMode = settings?.optString(FIELD_FAT_MODE)
+                    ?.let { catching { MacroMode.valueOf(it) }.getOrNull() }
+                    ?: MacroMode.PERCENT,
+                fatTarget = settings?.optDouble(FIELD_FAT_TARGET, NutritionDefaults.WHO_FAT_PERCENT)
+                    ?.takeIf { !it.isNaN() } ?: NutritionDefaults.WHO_FAT_PERCENT,
+                detailNutrients = detailNutrients
+                    ?.let { list -> (0 until list.length()).mapNotNull { list.optString(it).takeIf(String::isNotEmpty) } }
+                    ?.toSet()
+                    ?: Nutrient.DEFAULT_DETAIL_KEYS,
+                hideZeroNutrients = settings?.optBoolean(FIELD_HIDE_ZERO_NUTRIENTS, true) ?: true,
                 expandedExplanations = explanations
                     ?.let { list -> (0 until list.length()).mapNotNull { list.optString(it).takeIf(String::isNotEmpty) } }
                     ?.toSet()
@@ -149,5 +197,17 @@ object SettingsBackupCodec {
     private const val FIELD_MAX_HEART_RATE = "maxHeartRate"
     private const val FIELD_BIRTH_YEAR = "birthYear"
     private const val FIELD_MAX_RULE = "maxHeartRateRule"
+    private const val FIELD_REFERENCE_SEX = "referenceSex"
+    private const val FIELD_CALORIE_RULE = "calorieTargetRule"
+    private const val FIELD_CALORIE_MANUAL = "calorieTargetManual"
+    private const val FIELD_CALORIE_OFFSET = "calorieTargetOffset"
+    private const val FIELD_PROTEIN_MODE = "proteinMode"
+    private const val FIELD_PROTEIN_TARGET = "proteinTarget"
+    private const val FIELD_CARB_MODE = "carbMode"
+    private const val FIELD_CARB_TARGET = "carbTarget"
+    private const val FIELD_FAT_MODE = "fatMode"
+    private const val FIELD_FAT_TARGET = "fatTarget"
+    private const val FIELD_DETAIL_NUTRIENTS = "detailNutrients"
+    private const val FIELD_HIDE_ZERO_NUTRIENTS = "hideZeroNutrients"
     private const val FIELD_EXPLANATIONS = "openExplanations"
 }

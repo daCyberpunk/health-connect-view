@@ -69,6 +69,7 @@ import de.steppicrew.healthconnectview.registry.RecordTypeSpec
 import de.steppicrew.healthconnectview.registry.TileSpec
 import de.steppicrew.healthconnectview.registry.readingGap
 import de.steppicrew.healthconnectview.registry.segmentAtGaps
+import de.steppicrew.healthconnectview.settings.Settings
 import de.steppicrew.healthconnectview.settings.SettingsStore
 import de.steppicrew.healthconnectview.ui.components.InfoGroup
 import de.steppicrew.healthconnectview.ui.components.InfoTitle
@@ -386,7 +387,22 @@ internal fun SpanSummary(
         }
 
         // Under the chart for the same reason: read with the list, after the chart is drawn.
-        if (data.nutrients.isNotEmpty()) NutrientsSection(data.nutrients)
+        if (data.nutrients.isNotEmpty()) {
+            val context = LocalContext.current
+            val store = remember(context) { SettingsStore(context) }
+            val settings by store.settings.collectAsStateWithLifecycle(initialValue = Settings())
+            val scope = rememberCoroutineScope()
+            NutrientsSection(
+                nutrients = data.nutrients,
+                settings = settings,
+                caloriesTarget = data.nutrientCaloriesTarget ?: settings.calorieTargetManualKcal.toDouble(),
+                isDay = data.isDay,
+                isTodayInProgress = data.isTodayInProgress,
+                onSaveFilter = { selected, hideZero ->
+                    scope.launch { store.setDetailNutrientSelection(selected, hideZero) }
+                },
+            )
+        }
 
         // Under the chart, not beside the total: they are read after it (a streak reaching
         // back a year took 12.5 s), and arriving above it pushed the chart a quarter of the
