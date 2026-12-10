@@ -37,6 +37,8 @@ data class ActiveMinutes(
     val coverage: Double,
     /** Where the [leftOut] minutes lie, runs within [JOIN_GAP] of each other joined. */
     val unconfirmed: List<Pair<Instant, Instant>> = emptyList(),
+    /** Per-hour breakdown when a single day is loaded; empty for multi-day windows. */
+    val hours: List<ActiveHour> = emptyList(),
 ) {
     val moderate: Int get() = days.sumOf { it.moderate }
     val vigorous: Int get() = days.sumOf { it.vigorous }
@@ -49,6 +51,9 @@ data class ActiveMinutes(
 data class ActiveDay(val date: LocalDate, val moderate: Int, val vigorous: Int, val workout: Boolean = false) {
     val weighted: Int get() = moderate + 2 * vigorous
 }
+
+/** Moderate and vigorous minutes in one clock hour (0..23) of a single-day view. */
+data class ActiveHour(val hour: Int, val moderate: Int, val vigorous: Int)
 
 /**
  * The pulse from which a minute counts as moderate and as vigorous. From the heart-rate
@@ -148,7 +153,17 @@ fun activeMinutes(
         val to = Duration.between(start, date.plusDays(1).atStartOfDay(zone).toInstant()).toMinutes().toInt()
         ActiveDay(date, (from until to).sumOf { moderate[it] }, (from until to).sumOf { vigorous[it] }, (from until to).any { inWorkout[it] })
     }.toList()
-    return ActiveMinutes(days, limits, writer, leftOut, if (minutes == 0) 0.0 else covered.toDouble() / minutes, unconfirmed)
+    val hours = if (first == last) {
+        val dayStart = first.atStartOfDay(zone)
+        (0 until HOURS_PER_DAY).map { hour ->
+            val from = Duration.between(start, dayStart.plusHours(hour.toLong()).toInstant()).toMinutes().toInt().coerceIn(0, minutes)
+            val to = Duration.between(start, dayStart.plusHours(hour + 1L).toInstant()).toMinutes().toInt().coerceIn(0, minutes)
+            ActiveHour(hour, (from until to).sumOf { moderate[it] }, (from until to).sumOf { vigorous[it] })
+        }
+    } else {
+        emptyList()
+    }
+    return ActiveMinutes(days, limits, writer, leftOut, if (minutes == 0) 0.0 else covered.toDouble() / minutes, unconfirmed, hours)
 }
 
 /** The minutes any of [spans] touches, widened by [margin] either side. */
@@ -280,3 +295,4 @@ private val SHORTEST_CAP: Duration = Duration.ofMinutes(1)
 private val LONGEST_CAP: Duration = Duration.ofMinutes(5)
 private val LONGEST_MOVEMENT: Duration = Duration.ofMinutes(15)
 private val JOIN_GAP: Duration = Duration.ofMinutes(30)
+private const val HOURS_PER_DAY = 24

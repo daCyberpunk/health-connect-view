@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.steppicrew.healthconnectview.R
 import de.steppicrew.healthconnectview.health.MaxSource
 import de.steppicrew.healthconnectview.health.ActiveDay
+import de.steppicrew.healthconnectview.health.ActiveHour
 import de.steppicrew.healthconnectview.health.ActiveMinutes
 import de.steppicrew.healthconnectview.health.Span
 import de.steppicrew.healthconnectview.health.WHO_WEEKLY
@@ -170,24 +171,32 @@ private fun Figures(
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         // A week's total against 150; over four weeks the mean of their totals, since the
         // guideline is per week and four weeks' sum against 600 reads as a different target.
-        val weighted = if (span == Span.WEEK) minutes.weighted else (minutes.weighted.toFloat() / weeks.size.coerceAtLeast(1)).roundToInt()
+        val weighted = when (span) {
+            Span.DAY, Span.WEEK -> minutes.weighted
+            else -> (minutes.weighted.toFloat() / weeks.size.coerceAtLeast(1)).roundToInt()
+        }
         Text(
             text = Formatting.integer(weighted.toLong()),
             style = MaterialTheme.typography.displaySmall,
             modifier = Modifier.padding(top = 8.dp),
         )
         Text(
-            text = stringResource(
-                if (span == Span.WEEK) R.string.active_week_total else R.string.active_week_mean,
-                Formatting.integer(WHO_WEEKLY.toLong()),
-            ),
+            text = when (span) {
+                Span.DAY -> stringResource(R.string.active_of, Formatting.integer(weighted.toLong()), Formatting.integer(WHO_WEEKLY.toLong()))
+                Span.WEEK -> stringResource(R.string.active_week_total, Formatting.integer(WHO_WEEKLY.toLong()))
+                else -> stringResource(R.string.active_week_mean, Formatting.integer(WHO_WEEKLY.toLong()))
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = muted,
         )
 
-        ActiveBars(minutes.days, span, Modifier.padding(top = 16.dp).fillMaxWidth().height(BAR_HEIGHT.dp), onOpenDay = onOpenWorkouts)
+        if (span == Span.DAY) {
+            ActiveHourBars(minutes.hours, Modifier.padding(top = 16.dp).fillMaxWidth().height(BAR_HEIGHT.dp))
+        } else {
+            ActiveBars(minutes.days, span, Modifier.padding(top = 16.dp).fillMaxWidth().height(BAR_HEIGHT.dp), onOpenDay = onOpenWorkouts)
+        }
         Legend(minutes)
-        if (minutes.days.any { it.workout }) {
+        if (span != Span.DAY && minutes.days.any { it.workout }) {
             Text(
                 text = stringResource(R.string.active_workout_days),
                 style = MaterialTheme.typography.bodySmall,
@@ -196,7 +205,7 @@ private fun Figures(
             )
         }
 
-        if (span != Span.WEEK) {
+        if (span == Span.MONTH) {
             InfoGroup {
                 weeks.forEach { week ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -443,6 +452,70 @@ internal fun ActiveBars(days: List<ActiveDay>, span: Span, modifier: Modifier, o
     }
 }
 
+/**
+ * Twenty-four hourly bars for a single day, moderate below vigorous, with guide lines in minutes.
+ */
+@Composable
+private fun ActiveHourBars(hours: List<ActiveHour>, modifier: Modifier) {
+    if (hours.isEmpty()) return
+    val moderate = MaterialTheme.colorScheme.primary
+    val vigorous = MaterialTheme.colorScheme.tertiary
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val top = hours.maxOfOrNull { it.moderate + it.vigorous }?.coerceAtLeast(MIN_SCALE) ?: MIN_SCALE
+    val axis = AXIS_WIDTH.dp
+    val measurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = muted)
+    val guides = guideLines(top)
+    val guideLabels = guides.map { if (it % 60 == 0) Formatting.hours(it / 60L) else Formatting.duration(Duration.ofMinutes(it.toLong())) }
+    Column(modifier.clearAndSetSemantics { }) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Canvas(Modifier.weight(1f).fillMaxWidth()) {
+                val left = axis.toPx()
+                val chartWidth = (size.width - left).coerceAtLeast(1f)
+                val height = size.height
+                val slot = chartWidth / hours.size
+                val bar = (slot * BAR_SHARE).coerceAtLeast(2f)
+                val inset = (slot - bar) / 2f
+                val corner = CornerRadius(2.dp.toPx())
+                guides.zip(guideLabels).forEach { (value, label) ->
+                    val y = height * (1f - value.toFloat() / top)
+                    drawLine(track, Offset(left, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+                    val measured = measurer.measure(label, labelStyle)
+                    drawText(
+                        measured,
+                        topLeft = Offset(
+                            (left - measured.size.width - 6.dp.toPx()).coerceAtLeast(0f),
+                            (y - measured.size.height / 2f).coerceIn(0f, (height - measured.size.height).coerceAtLeast(0f)),
+                        ),
+                    )
+                }
+                hours.forEachIndexed { index, hour ->
+                    val x = left + index * slot + inset
+                    drawRoundRect(track, Offset(x, 0f), Size(bar, height), corner)
+                    val total = hour.moderate + hour.vigorous
+                    if (total == 0) return@forEachIndexed
+                    val modH = (hour.moderate.toFloat() / top) * height
+                    val vigH = (hour.vigorous.toFloat() / top) * height
+                    if (hour.moderate > 0) drawRect(moderate, Offset(x, height - modH), Size(bar, modH))
+                    if (hour.vigorous > 0) drawRect(vigorous, Offset(x, height - modH - vigH), Size(bar, vigH))
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(start = axis, top = 4.dp)) {
+                listOf(0, 6, 12, 18).forEach { hour ->
+                    Text(
+                        text = Formatting.clock(hour * 60),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** Guide lines at a round step, two or three of them below [top]. */
 private fun guideLines(top: Int): List<Int> {
     val step = GUIDE_STEPS.firstOrNull { top / it <= MAX_GUIDES } ?: GUIDE_STEPS.last()
@@ -455,7 +528,7 @@ private const val AXIS_WIDTH = 40
 private const val DOT_SPACE = 10
 private const val DOT_RADIUS = 2.5f
 
-private val SPANS = listOf(Span.WEEK, Span.MONTH)
+private val SPANS = listOf(Span.DAY, Span.WEEK, Span.MONTH)
 private val ZONE: ZoneId get() = ZoneId.systemDefault()
 private const val DAYS_PER_WEEK = 7
 private const val BAR_HEIGHT = 160
