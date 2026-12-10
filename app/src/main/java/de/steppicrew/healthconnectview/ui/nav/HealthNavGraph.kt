@@ -1,6 +1,7 @@
 package de.steppicrew.healthconnectview.ui.nav
 
 import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
 import android.net.Uri
 import android.util.Log
 import de.steppicrew.healthconnectview.health.Session
@@ -331,6 +332,9 @@ fun HealthNavGraph(
                 // Onto this screen, so Back returns to it.
                 onOpenWorkouts = { date ->
                     navController.navigate(Routes.tileDetail(ExerciseSessionRecord::class.simpleName.orEmpty(), date.toString()))
+                },
+                onOpenHeartRate = { date ->
+                    navController.navigate(Routes.tileDetail(HeartRateRecord::class.simpleName.orEmpty(), date.toString()))
                 },
             )
         }

@@ -20,8 +20,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material3.TextButton
@@ -35,6 +38,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -87,6 +93,7 @@ fun ActiveMinutesScreen(
     onOpenPermissions: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWorkouts: (LocalDate) -> Unit,
+    onOpenHeartRate: (LocalDate) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     OnResume { viewModel.onResume() }
@@ -135,7 +142,7 @@ fun ActiveMinutesScreen(
                 )
                 ActiveRead.Empty -> Message(stringResource(R.string.active_none), body)
                 ActiveRead.Failed -> Message(stringResource(R.string.tile_failed), body)
-                is ActiveRead.Data -> Figures(read, state.span, body, onOpenSettings, onOpenWorkouts)
+                is ActiveRead.Data -> Figures(read, state.span, body, onOpenSettings, onOpenWorkouts, onOpenHeartRate)
             }
         }
     }
@@ -149,7 +156,14 @@ private fun Message(text: String, modifier: Modifier) {
 }
 
 @Composable
-private fun Figures(read: ActiveRead.Data, span: Span, modifier: Modifier, onOpenSettings: () -> Unit, onOpenWorkouts: (LocalDate) -> Unit) {
+private fun Figures(
+    read: ActiveRead.Data,
+    span: Span,
+    modifier: Modifier,
+    onOpenSettings: () -> Unit,
+    onOpenWorkouts: (LocalDate) -> Unit,
+    onOpenHeartRate: (LocalDate) -> Unit,
+) {
     val minutes = read.minutes
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val weeks = minutes.days.chunked(DAYS_PER_WEEK)
@@ -207,11 +221,53 @@ private fun Figures(read: ActiveRead.Data, span: Span, modifier: Modifier, onOpe
 
         // A caveat that changes the figure stays open; how it is made folds out behind the "i".
         if (minutes.leftOut > 0) {
+            var showRanges by rememberSaveable { mutableStateOf(false) }
             InfoGroup {
-                Text(
-                    text = stringResource(R.string.active_left_out, Formatting.duration(Duration.ofMinutes(minutes.leftOut.toLong()))),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (minutes.unconfirmed.isNotEmpty()) Modifier.clickable { showRanges = !showRanges } else Modifier),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = stringResource(R.string.active_left_out, Formatting.duration(Duration.ofMinutes(minutes.leftOut.toLong()))),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (minutes.unconfirmed.isNotEmpty()) {
+                        Icon(
+                            imageVector = if (showRanges) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = muted,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+                if (showRanges && minutes.unconfirmed.isNotEmpty()) {
+                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        minutes.unconfirmed.forEach { (from, until) ->
+                            val day = from.atZone(ZONE).toLocalDate()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenHeartRate(day) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = Formatting.timeSpan(from, until, ZONE),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = Formatting.duration(Duration.between(from, until)),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = muted,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         // Open, not behind the "i": a peak never pushed to the limit counts twice the minutes.
