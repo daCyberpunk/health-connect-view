@@ -44,9 +44,11 @@ import de.steppicrew.healthconnectview.ui.components.MessageView
 import de.steppicrew.healthconnectview.ui.components.MultiLineChart
 import de.steppicrew.healthconnectview.ui.components.OnResume
 import de.steppicrew.healthconnectview.ui.components.SeriesColors
+import de.steppicrew.healthconnectview.ui.components.SessionTimeline
 import de.steppicrew.healthconnectview.ui.components.SpanSelector
 import de.steppicrew.healthconnectview.ui.components.WindowStepper
 import de.steppicrew.healthconnectview.ui.components.windowLabel
+import de.steppicrew.healthconnectview.ui.dashboard.ChartLegend
 import de.steppicrew.healthconnectview.ui.dashboard.DataLineChart
 import de.steppicrew.healthconnectview.ui.dashboard.ExpandableDataChart
 import de.steppicrew.healthconnectview.ui.dashboard.TileDetailData
@@ -248,22 +250,33 @@ private fun Chart(
             ?.takeUnless { it.equals(name, ignoreCase = true) }
             ?.let { " ($it)" }.orEmpty()
         Text(name + unit, style = MaterialTheme.typography.titleSmall)
-        if (chart.points.isEmpty()) {
-            Text(
-                text = stringResource(R.string.compare_none),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 24.dp),
-            )
-        } else {
-            ExpandableDataChart(
-                chart,
-                period,
-                Modifier.padding(top = 8.dp),
-                axis = data.extent,
-                linkedTime = linkedTime,
-                onSelectTime = onSelectTime,
-            )
+        when {
+            chart.points.isEmpty() && chart.sessions.isNotEmpty() -> {
+                SessionTimeline(
+                    sessions = chart.sessions,
+                    extent = data.extent,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                ChartLegend(data = chart)
+            }
+            chart.points.isEmpty() -> {
+                Text(
+                    text = stringResource(R.string.compare_none),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 24.dp),
+                )
+            }
+            else -> {
+                ExpandableDataChart(
+                    chart,
+                    period,
+                    Modifier.padding(top = 8.dp),
+                    axis = data.extent,
+                    linkedTime = linkedTime,
+                    onSelectTime = onSelectTime,
+                )
+            }
         }
     }
 }
