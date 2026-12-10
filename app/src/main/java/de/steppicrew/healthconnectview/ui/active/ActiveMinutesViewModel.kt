@@ -101,8 +101,17 @@ class ActiveMinutesViewModel(application: Application) : AndroidViewModel(applic
     private val _state = MutableStateFlow(ActiveMinutesState())
     val state: StateFlow<ActiveMinutesState> = _state.asStateFlow()
 
+    private data class ResumeKey(
+        val hasHeartRatePermission: Boolean,
+        val birthYear: Int?,
+        val maxHeartRate: Int?,
+        val preferredSource: String?,
+        val selectedHrSource: String?,
+    )
+
     private var loadJob: Job? = null
     private var started = false
+    private var loadedKey: ResumeKey? = null
 
     fun start(date: LocalDate?) {
         if (started) return
@@ -113,7 +122,15 @@ class ActiveMinutesViewModel(application: Application) : AndroidViewModel(applic
 
     /** Back from the permission screen, or from settings with a new maximum. */
     fun onResume() {
-        if (started) reload()
+        if (!started) return
+        val currentRead = _state.value.read
+        if (currentRead == null || currentRead is ActiveRead.NoAccess || currentRead is ActiveRead.NoMax || currentRead is ActiveRead.Failed) {
+            reload()
+            return
+        }
+        viewModelScope.launch {
+            if (currentResumeKey() != loadedKey) reload()
+        }
     }
 
     fun select(span: Span) {
@@ -134,12 +151,27 @@ class ActiveMinutesViewModel(application: Application) : AndroidViewModel(applic
         reload()
     }
 
+    private suspend fun currentResumeKey(granted: Set<String>? = null): ResumeKey {
+        val perms = granted ?: catching { repository.grantedPermissions() }.getOrDefault(emptySet())
+        val settings = catching { settingsStore.settings.first() }.getOrNull()
+        val preferred = catching { sourceStore.preferred.first() }.getOrNull()
+        val selected = catching { sourceStore.selections.first()[HeartRateRecord::class.simpleName.orEmpty()] }.getOrNull()
+        return ResumeKey(
+            hasHeartRatePermission = HEART_RATE_PERMISSION in perms,
+            birthYear = settings?.birthYear,
+            maxHeartRate = settings?.maxHeartRate,
+            preferredSource = preferred,
+            selectedHrSource = selected,
+        )
+    }
+
     private fun reload() {
         loadJob?.cancel()
         _state.update { it.copy(read = null) }
         loadJob = viewModelScope.launch {
             val state = _state.value
             val granted = catching { repository.grantedPermissions() }.getOrDefault(emptySet())
+            loadedKey = currentResumeKey(granted)
             val read = readActive(repository, sourceStore, settingsStore, granted, state.first, state.last)
             _state.update { current -> if (current.first == state.first && current.last == state.last) current.copy(read = read) else current }
         }
